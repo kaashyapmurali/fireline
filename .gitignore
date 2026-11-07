@@ -1,5 +1,6 @@
 # Local datasets: never commit source imagery or annotations
 /datasets/
+/datasets
 
 # Generated artifacts
 /artifacts/

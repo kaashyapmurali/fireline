@@ -12,7 +12,8 @@ from torch.utils.data import Dataset
 from fireline.analysis.far_fire import far_region
 from fireline.data.cache import open_cached
 from fireline.data.convert import FireRecord
-from fireline.data.history_features import fire_history
+from fireline.data.extras import build_extras
+from fireline.data.gaps import daily_counts, gap_targets
 from fireline.data.inputs import FULL, Stats, Window, raw_dynamic, raw_static, standardize
 from fireline.data.samples import Sample, choose_crop, pad_to_multiple, random_transform, target_days
 from fireline.data.schema import NO_FIRE
@@ -45,6 +46,17 @@ def far_fire_pixels(refs: list[SampleRef]) -> np.ndarray:
     return counts
 
 
+def gap_target_flags(refs: list[SampleRef]) -> np.ndarray:
+    """Per sample: is its target day (t + 1) a detection gap (``fireline.data.gaps.gap_targets``)?"""
+    flags = np.zeros(len(refs), dtype=bool)
+    gaps: dict[Path, np.ndarray] = {}
+    for i, ref in enumerate(refs):
+        if ref.fire not in gaps:
+            gaps[ref.fire] = gap_targets(daily_counts(np.load(ref.fire / "fire_hour.npy", mmap_mode="r") != NO_FIRE))
+        flags[i] = gaps[ref.fire][ref.t + 1]
+    return flags
+
+
 class SpreadDataset(Dataset):
     """Returns dict(dynamic (T, Cd, H, W), static (Cs, H, W), target (H, W), valid (H, W)) as float tensors.
 
@@ -54,18 +66,20 @@ class SpreadDataset(Dataset):
 
     def __init__(self, refs: list[SampleRef], stats: Stats, history: int, crop: int | None, seed: int = 0,
                  next_day: bool = False, wind: bool = False, history_channels: bool = False,
-                 far_crop_prob: float = 0.0) -> None:  # fmt: skip
+                 far_crop_prob: float = 0.0, extras: tuple[str, ...] = ()) -> None:  # fmt: skip
         """``next_day``: append day t + 1 to ``dynamic`` (JEPA pretraining target); the target mask is unchanged.
 
-        ``history_channels``: append ``fireline.data.history_features`` per input day. ``far_crop_prob``: with this
+        ``extras``: names from ``fireline.data.extras.EXTRAS`` appended per input day, in order;
+        ``history_channels`` is the older spelling of ``extras=("history",)``. ``far_crop_prob``: with this
         probability, choose the training crop around tomorrow's far fire (more than 5 px from today's) when there is
         any, instead of around all of tomorrow's fire.
         """
-        if history_channels and (wind or next_day):
-            raise ValueError("history_channels cannot be combined with wind or next_day.")
+        extras = tuple(extras) or (("history",) if history_channels else ())
+        if extras and (wind or next_day):
+            raise ValueError("Extra channels cannot be combined with wind or next_day.")
         self.refs, self.stats, self.history, self.crop, self.next_day = refs, stats, history, crop, next_day
         self.wind = wind  # append fireline.data.wind_features after cropping/augmentation
-        self.history_channels, self.far_crop_prob = history_channels, far_crop_prob
+        self.extras, self.far_crop_prob = extras, far_crop_prob
         self.seed = seed
         self._records: dict[Path, FireRecord] = {}
         self._rng = np.random.default_rng(seed)
@@ -87,9 +101,9 @@ class SpreadDataset(Dataset):
         days = slice(ref.t - self.history + 1, ref.t + 1 + int(self.next_day))
         target = (np.asarray(record.fire_hour[ref.t + 1][window]) != NO_FIRE).astype(np.uint8)
         dynamic = raw_dynamic(record, days, window)
-        if self.history_channels:  # days 0..t of the fire, last `history` kept; appended after the standard channels
-            past = np.asarray(record.fire_hour[: ref.t + 1][(slice(None), *window)]) != NO_FIRE
-            dynamic = np.concatenate([dynamic, fire_history(past)[-self.history :]], axis=1)
+        if self.extras:  # days 0..t of the fire, last `history` kept; appended after the standard channels
+            dynamic = np.concatenate([dynamic, build_extras(self.extras, record, ref.t + 1, window)[-self.history :]],
+                                     axis=1)  # fmt: skip
         return Sample(dynamic, raw_static(record, window), target)
 
     def crop_window(self, index: int) -> Window:

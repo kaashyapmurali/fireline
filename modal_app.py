@@ -72,6 +72,14 @@ gpu_image = (
     .add_local_python_source("fireline")
     .add_local_file(ROOT / "modal_app.py", "/root/modal_app.py")
 )
+source_image = (  # external data sources (fireline.data.sources): projections and GRIB decoding
+    modal.Image.debian_slim(python_version="3.14.8")
+    .uv_pip_install("numpy==2.5.4", "rasterio==1.5.2", "scipy==1.18.1", "pyproj==3.8.0", "eccodes==2.50.0",
+                    "eccodeslib==2.50.0.33")
+    .env({"PYTHONUNBUFFERED": "1"})
+    .add_local_python_source("fireline")
+    .add_local_file(ROOT / "modal_app.py", "/root/modal_app.py")
+)
 data_volume = modal.Volume.from_name("fireline-data", environment_name=ENVIRONMENT, create_if_missing=True, version=1)
 
 
@@ -233,7 +241,27 @@ V2_VARIANTS: dict[str, list[str]] = {
     "base": [],  # the unet-sup-02 recipe; other seeds measure run-to-run noise
     "far": ["--far-weight", "5", "--far-crop-prob", "0.5", "--far-oversample", "3"],  # far-fire focus
     "history": ["--history-channels"],  # fire-history channels per input day
+    # data v3, phase A (gap-aware): detection-gap target days are excluded from training and checkpoint choice
+    "gap": ["--exclude-gap-targets"],
+    "missing": ["--exclude-gap-targets", "--extras", "missing"],  # plus missing-data input flags
+    # data v3 sources on top of the phase A base (gap-aware + missing flags)
+    "firms": ["--exclude-gap-targets", "--extras", "missing", "firms"],
+    "hrrr": ["--exclude-gap-targets", "--extras", "missing", "hrrr"],
+    "firms_hrrr": ["--exclude-gap-targets", "--extras", "missing", "firms", "hrrr"],
+    "gridmet": ["--exclude-gap-targets", "--extras", "missing", "gridmet"],
+    # leak-free vegetation: trailing daily NDVI instead of the WSTS composites (which reach into the future)
+    "vegetation": ["--exclude-gap-targets", "--extras", "missing", "vegetation", "--drop-features", "ndvi", "evi2"],
 }
+SOURCE_STATS = DATA / "reports" / "source-stats-01"  # training-year (2018-2019) statistics per source
+
+
+def source_args(variant: str) -> list[str]:
+    """Where variants that read extracted sources find them (same for training and evaluation)."""
+    options = V2_VARIANTS[variant]
+    if not {"firms", "hrrr", "gridmet"} & set(options):
+        return []
+    return ["--extra-root", str(DATA / "extra"), "--source-stats", str(SOURCE_STATS),
+            "--extra-cache", "/tmp/fireline-cache/extra"]
 
 
 def train_v2_stages(run_name: str, *, variant: str, seed: int = 0, reference_run: str | None = None) -> list[list[str]]:
@@ -251,9 +279,9 @@ def train_v2_stages(run_name: str, *, variant: str, seed: int = 0, reference_run
         "eval.rings", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
         "--cache-dir", "/tmp/fireline-cache", "--years", *map(str, VALIDATION_YEARS), *checkpoints,
         "--device", "cuda", "--amp", "--workers", "4", "--samples-for", "best", "--cells", "8", "4",
-        "--report", str(DATA / "reports" / run_name / "rings-2020.json"),
+        "--report", str(DATA / "reports" / run_name / "rings-2020.json"), *source_args(variant),
     )  # fmt: skip
-    return [[*train, *V2_VARIANTS[variant]], rings]
+    return [[*train, *V2_VARIANTS[variant], *source_args(variant)], rings]
 
 
 def test_year_stages(run_name: str) -> list[list[str]]:
@@ -433,6 +461,19 @@ def current_environment() -> str | None:
     return os.environ.get("MODAL_ENVIRONMENT") or modal.config.config.get("environment")
 
 
+@app.function(
+    image=source_image,
+    cpu=(CPU_CORES, CPU_CORES),
+    memory=(MEMORY_MIB, MEMORY_MIB),
+    timeout=MAX_SECONDS + 300,
+    startup_timeout=600,
+    retries=0,
+    volumes={str(DATA): data_volume},
+)
+def run_source_cpu(run_name: str, stages: list[list[str]], work_seconds: int) -> dict:
+    return run_stages(run_name, stages, work_seconds, commit=data_volume.commit)
+
+
 def plan_resources(target: modal.Function | None, cpu_cores: int, memory_mib: int) -> dict:
     """Resources a run will get: GPU runs use the decorator's fixed resources; CPU runs the requested ones."""
     if target is run_gpu:
@@ -544,6 +585,80 @@ def train_probe(run_name: str, encoder_run: str, seed: int = 0, work_seconds: in
                 confirm_run: bool = False) -> None:  # fmt: skip
     submit(run_name, train_probe_stages(run_name, encoder_run=encoder_run, seed=seed), work_seconds, confirm_run,
            target=run_gpu)  # fmt: skip
+
+
+def eval_checkpoints_stages(run_name: str, runs: dict[str, str], *, sources: bool = False) -> list[list[str]]:
+    """Ring + cell evaluation on validation 2020 of existing runs' best checkpoints ({name: run}); the report includes
+    gap-free results (data v3). Models with extra channels must share them; models without read the standard ones."""
+    checkpoints = [arg for name, run in runs.items()
+                   for arg in ("--checkpoint", f"{name}={DATA / 'runs' / validate_name(run) / 'best.pt'}")]  # fmt: skip
+    return [module(
+        "eval.rings", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
+        "--cache-dir", "/tmp/fireline-cache", "--years", *map(str, VALIDATION_YEARS), *checkpoints,
+        "--device", "cuda", "--amp", "--workers", "4", "--cells", "8", "4",
+        "--report", str(DATA / "reports" / validate_name(run_name) / "rings-2020.json"),
+        *(source_args("firms_hrrr") if sources else []),  # checkpoints trained with extracted sources
+    )]  # fmt: skip
+
+
+@app.local_entrypoint()
+def eval_checkpoints(run_name: str, runs: str, sources: bool = False, work_seconds: int = 1200,
+                     confirm_run: bool = False) -> None:  # fmt: skip
+    """``runs``: comma-separated name=run pairs, e.g. seed0=unet-sup-02,seed1=v2-seed-1."""
+    pairs = dict(item.split("=", 1) for item in runs.split(","))
+    submit(run_name, eval_checkpoints_stages(run_name, pairs, sources=sources), work_seconds, confirm_run,
+           target=run_gpu)  # fmt: skip
+
+
+SOURCE_YEARS = (2018, 2019, 2020, 2021)  # data v3 sources; 2021 (test) is extracted only for the final evaluation
+HRRR_DATES = {2018: 315, 2019: 231, 2020: 304, 2021: 320}  # unique WSTS dates (v3 manifest; 2021 estimated, not read)
+HRRR_BYTES_PER_DATE = 302_000_000  # measured: all fields of one date, shared by every fire burning that day
+
+
+def extract_source_stages(run_name: str, source: str, *, years: tuple[int, ...] = SOURCE_YEARS,
+                          work_seconds: int = 1800, workers: int = 8,
+                          fires: tuple[str, ...] = ()) -> list[list[str]]:  # fmt: skip
+    """Extract an external source (fireline.data.sources.<source>) for every converted fire of ``years`` into
+    /data/extra/<source>/ (one npz per fire; existing outputs are verified and kept, never overwritten)."""
+    validate_name(run_name)
+    if not years or not set(years) <= set(SOURCE_YEARS):
+        raise ValueError(f"years must be within {SOURCE_YEARS}")
+    common = ["--data", str(DATA / "processed" / "wsts"), "--years", *map(str, years), "--out", str(DATA / "extra" / source),
+              *(["--fire", *fires] if fires else [])]  # optional subset of fire ids (e.g. split a busy year)
+    budget = str(max(work_seconds - 120, 60))  # leave the runner time to commit the volume
+    if source == "firms":
+        return [module("data.sources.firms", *common, "--cache", "/tmp/firms-cache", "--work-seconds", budget)]
+    if source == "hrrr":
+        cap = int(sum(HRRR_DATES[y] for y in years) * HRRR_BYTES_PER_DATE * 1.15)
+        return [module("data.sources.hrrr", *common, "--scratch", "/tmp/hrrr-scratch", "--work-seconds", budget,
+                       "--max-download-bytes", str(cap), "--workers", str(workers))]  # fmt: skip
+    if source == "gridmet":
+        return [module("data.sources.gridmet", *common)]
+    raise ValueError("source must be 'firms', 'hrrr' or 'gridmet'")
+
+
+def source_stats_stages(run_name: str, sources: tuple[str, ...]) -> list[list[str]]:
+    """Training-year (2018-2019) normalisation statistics per source into SOURCE_STATS/<source>.json."""
+    validate_name(run_name)
+    return [module("data.sources.stats", "--extra-root", str(DATA / "extra"), "--source", source,
+                   "--years", "2018", "2019", "--out", str(SOURCE_STATS / f"{source}.json")) for source in sources]  # fmt: skip
+
+
+@app.local_entrypoint()
+def source_stats(run_name: str, sources: str = "firms", work_seconds: int = 900, confirm_run: bool = False) -> None:
+    submit(run_name, source_stats_stages(run_name, tuple(sources.split(","))), work_seconds, confirm_run)
+
+
+@app.local_entrypoint()
+def extract_source(run_name: str, source: str, years: str = "2018,2019,2020,2021", cpu_cores: int = 2,
+                   memory_mib: int = 4096, work_seconds: int = 1800, workers: int = 8, fires: str = "",
+                   confirm_run: bool = False) -> None:  # fmt: skip
+    year_list = tuple(int(y) for y in years.split(","))
+    fire_list = tuple(f for f in fires.split(",") if f)
+    stages = extract_source_stages(run_name, source, years=year_list, work_seconds=work_seconds, workers=workers,
+                                   fires=fire_list)  # fmt: skip
+    submit(run_name, stages, work_seconds, confirm_run, cpu_cores=cpu_cores, memory_mib=memory_mib,
+           target=run_source_cpu)  # fmt: skip
 
 
 @app.local_entrypoint()

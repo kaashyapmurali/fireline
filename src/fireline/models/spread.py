@@ -43,20 +43,38 @@ class DayEncoder(nn.Module):
     """One day (dynamic + static channels) -> features at strides 1, 2, 4, 8."""
 
     def __init__(self, in_channels: int = len(DYNAMIC_FEATURES) + len(STATIC_FEATURES),
-                 widths: tuple[int, int, int, int] = (32, 64, 128, 128)) -> None:  # fmt: skip
+                 widths: tuple[int, int, int, int] = (32, 64, 128, 128), zero_channels: tuple[int, ...] = ()) -> None:  # fmt: skip
+        """``zero_channels``: input channels set to 0 (= the training mean after standardisation), i.e. dropped
+        features; a non-persistent buffer, so checkpoints without it still load."""
         super().__init__()
         self.widths = widths
+        mask = torch.ones(in_channels)
+        mask[list(zero_channels)] = 0.0
+        self.register_buffer("input_mask", mask, persistent=False)
+        self.zero_channels = tuple(zero_channels)
         self.stages = nn.ModuleList(
             [ConvBlock(in_channels, widths[0])]
             + [ConvBlock(widths[i - 1], widths[i], stride=2) for i in range(1, len(widths))]
         )
 
     def forward(self, x: torch.Tensor) -> list[torch.Tensor]:
+        if self.zero_channels:
+            x = x * self.input_mask[None, :, None, None].to(x.dtype)
         features = []
         for stage in self.stages:
             x = stage(x)
             features.append(x)
         return features
+
+
+def drop_feature_channels(names: tuple[str, ...] | list[str]) -> tuple[int, ...]:
+    """Encoder input indices of dynamic features to drop (the encoder input is dynamic, extras, then static)."""
+    unknown = set(names) - set(DYNAMIC_FEATURES)
+    if unknown:
+        raise ValueError(f"Unknown dynamic features: {sorted(unknown)}")
+    if "active_fire" in names:
+        raise ValueError("The fire mask cannot be dropped (it is also the decoder's skip input).")
+    return tuple(DYNAMIC_FEATURES.index(n) for n in names)
 
 
 def encode_days(encoder: DayEncoder, dynamic: torch.Tensor, static: torch.Tensor) -> list[torch.Tensor]:
@@ -68,13 +86,14 @@ def encode_days(encoder: DayEncoder, dynamic: torch.Tensor, static: torch.Tensor
 
 class SpreadModel(nn.Module):
     def __init__(self, history: int = 5, widths: tuple[int, int, int, int] = (32, 64, 128, 128),
-                 extra_channels: int = 0) -> None:  # fmt: skip
+                 extra_channels: int = 0, zero_channels: tuple[int, ...] = ()) -> None:  # fmt: skip
         """``extra_channels``: per-day channels appended after the standard dynamic features (e.g. wind features)."""
         super().__init__()
         self.history = history
         self.extra_channels = extra_channels
         self.encoder = DayEncoder(
-            in_channels=len(DYNAMIC_FEATURES) + extra_channels + len(STATIC_FEATURES), widths=widths
+            in_channels=len(DYNAMIC_FEATURES) + extra_channels + len(STATIC_FEATURES), widths=widths,
+            zero_channels=zero_channels,
         )
         self.fuse = nn.ModuleList([nn.Sequential(nn.Conv2d(history * w, w, 1), _norm(w), nn.GELU()) for w in widths])
         self.up = nn.ModuleList([ConvBlock(widths[i + 1] + widths[i], widths[i]) for i in range(len(widths) - 1)])

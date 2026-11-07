@@ -204,7 +204,10 @@ def test_only_the_test_year_stage_touches_2021() -> None:
     builders = [modal_app.baselines_stages("x"), modal_app.distance_stages("x"), modal_app.far_fire_stages("x"),
                 modal_app.train_wind_stages("x"), modal_app.train_jepa_stages("x"),
                 modal_app.train_supervised_stages("x", epochs=1),
-                *(modal_app.train_v2_stages("x", variant=v) for v in modal_app.V2_VARIANTS)]  # fmt: skip
+                *(modal_app.train_v2_stages("x", variant=v) for v in modal_app.V2_VARIANTS),
+                modal_app.eval_checkpoints_stages("x", {"a": "b"}),
+                modal_app.extract_source_stages("x", "firms", years=(2018, 2019, 2020)),
+                modal_app.extract_source_stages("x", "hrrr", years=(2020,))]  # fmt: skip
     assert all("2021" not in arg for stages in builders for stage in stages for arg in stage)
 
 
@@ -220,3 +223,55 @@ def test_v2_runs_are_the_supervised_recipe_plus_variant_options() -> None:
     assert history[-1] == "--history-channels" and "reference" not in " ".join(history_rings)
     with pytest.raises(ValueError):
         modal_app.train_v2_stages("x", variant="unknown")
+
+
+def test_v3_phase_a_variants_and_eval_only_stage() -> None:
+    gap, _ = modal_app.train_v2_stages("v3-gap-0", variant="gap")
+    missing, _ = modal_app.train_v2_stages("v3-missing-0", variant="missing")
+    assert gap[-1] == "--exclude-gap-targets" and missing[-3:] == ["--exclude-gap-targets", "--extras", "missing"]
+    (rings,) = modal_app.eval_checkpoints_stages("v3-eval-seeds", {"seed0": "unet-sup-02", "seed1": "v2-seed-1"})
+    assert "seed0=/data/runs/unet-sup-02/best.pt" in rings and "2021" not in " ".join(rings)
+    assert rings[rings.index("--report") + 1] == "/data/reports/v3-eval-seeds/rings-2020.json"
+
+
+def test_source_extraction_stages() -> None:
+    (firms,) = modal_app.extract_source_stages("firms-extract-01", "firms")
+    assert firms[3] == "fireline.data.sources.firms" and firms[firms.index("--out") + 1] == "/data/extra/firms"
+    assert firms[firms.index("--years") + 1 : firms.index("--out")] == ["2018", "2019", "2020", "2021"]
+    (hrrr,) = modal_app.extract_source_stages("hrrr-2019", "hrrr", years=(2019,), work_seconds=18000)
+    assert int(hrrr[hrrr.index("--max-download-bytes") + 1]) == int(231 * 302_000_000 * 1.15)
+    assert hrrr[hrrr.index("--work-seconds") + 1] == "17880" and hrrr[hrrr.index("--workers") + 1] == "8"
+    (fast,) = modal_app.extract_source_stages("hrrr-2019-03", "hrrr", years=(2019,), workers=32)
+    assert fast[fast.index("--workers") + 1] == "32"
+    for bad in ((2022,), ()):
+        with pytest.raises(ValueError):
+            modal_app.extract_source_stages("x", "firms", years=bad)
+    with pytest.raises(ValueError):
+        modal_app.extract_source_stages("x", "glm")
+
+
+def test_source_variants_pass_source_locations_to_training_and_evaluation() -> None:
+    train, rings = modal_app.train_v2_stages("v3-firms-0", variant="firms")
+    assert train[train.index("--extras") + 1 : train.index("--extras") + 3] == ["missing", "firms"]
+    for stage in (train, rings):
+        assert stage[stage.index("--extra-root") + 1] == "/data/extra"
+        assert stage[stage.index("--source-stats") + 1] == "/data/reports/source-stats-01"
+    base, _ = modal_app.train_v2_stages("v3-missing-0", variant="missing")
+    assert "--extra-root" not in base
+    stats = modal_app.source_stats_stages("source-stats-01", ("firms", "hrrr"))
+    assert [s[s.index("--source") + 1] for s in stats] == ["firms", "hrrr"]
+    assert all(s[s.index("--years") + 1 : s.index("--out")] == ["2018", "2019"] for s in stats)
+
+
+def test_extraction_fire_subsets_and_gridmet() -> None:
+    (part,) = modal_app.extract_source_stages("hrrr-2020-04a", "hrrr", years=(2020,), fires=("fire_1", "fire_2"))
+    assert part[part.index("--fire") + 1 : part.index("--fire") + 3] == ["fire_1", "fire_2"]
+    (grid,) = modal_app.extract_source_stages("gridmet-extract-01", "gridmet")
+    assert grid[3] == "fireline.data.sources.gridmet" and grid[grid.index("--out") + 1] == "/data/extra/gridmet"
+
+
+def test_eval_checkpoints_can_pass_source_locations() -> None:
+    (plain,) = modal_app.eval_checkpoints_stages("x", {"a": "b"})
+    (with_sources,) = modal_app.eval_checkpoints_stages("v3-firms-eval", {"s0": "v3-firms-0"}, sources=True)
+    assert "--extra-root" not in plain
+    assert with_sources[with_sources.index("--source-stats") + 1] == "/data/reports/source-stats-01"

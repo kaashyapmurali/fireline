@@ -33,6 +33,21 @@ dev = [
     "pytest>=8.0.0",
     "ruff>=0.6.0",
 ]
+source-firms = [
+    "pyproj>=3.8.0",
+]
+source-hrrr = [
+    "eccodes>=2.50.0",
+    "eccodeslib>=2.50.0.33",
+    "matplotlib>=3.11.2",
+    "pyproj>=3.8.0",
+]
+source-glm = [
+    "h5netcdf>=1.8.2",
+    "h5py>=3.16.0",
+    "matplotlib>=3.11.2",
+    "pyproj>=3.8.0",
+]
 
 [tool.ruff]
 line-length = 120

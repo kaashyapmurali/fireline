@@ -22,13 +22,15 @@ from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from fireline.baselines.persistence import fire_paths
 from fireline.data.cache import materialize_all
-from fireline.data.history_features import HISTORY_FEATURES
+from fireline.data.extras import EXTRAS, extra_channels
+from fireline.data.gaps import daily_counts, gap_targets
 from fireline.data.inputs import Stats
+from fireline.data.sources.loader import configure as configure_sources
 from fireline.data.wind_features import WIND_FEATURES
 from fireline.eval.fire_batches import iterate_fires, predict_fire
 from fireline.eval.metrics import PixelMetrics
-from fireline.models.spread import FIRE_CHANNEL, SpreadModel, far_mask, spread_loss
-from fireline.train.dataset import SpreadDataset, far_fire_pixels, index_samples, worker_init
+from fireline.models.spread import FIRE_CHANNEL, SpreadModel, drop_feature_channels, far_mask, spread_loss
+from fireline.train.dataset import SpreadDataset, far_fire_pixels, gap_target_flags, index_samples, worker_init
 
 
 def pick_device(name: str) -> torch.device:
@@ -83,25 +85,42 @@ def check_cache_disk(npzs: list[Path], cache_dir: Path) -> None:
         raise OSError(f"Not enough disk for the fire cache: {free / 1e9:.1f} GB free, {needed / 1e9:.1f} GB needed.")
 
 
-def evaluate_fires(model: SpreadModel, fires, device: torch.device, amp: bool, batch_size: int) -> dict:
-    """Pooled pixel metrics over full images; every day of a fire is encoded once (see ``predict_fire``)."""
+def evaluate_fires(model: SpreadModel, fires, device: torch.device, amp: bool, batch_size: int,
+                   exclude_gap_targets: bool = False) -> dict:  # fmt: skip
+    """Pooled pixel metrics over full images; every day of a fire is encoded once (see ``predict_fire``).
+
+    ``exclude_gap_targets``: skip target days that are detection gaps (``fireline.data.gaps``)."""
     model.eval()
     metrics = PixelMetrics()
+    skipped = 0
     timing = {"data_wait": 0.0, "model": 0.0, "metrics": 0.0}
     tick = time.perf_counter()
     for fire in fires:
         timing["data_wait"] += time.perf_counter() - tick
         tick = time.perf_counter()
         valid = fire.valid.numpy()
+        gaps = gap_targets(daily_counts(fire.fire_mask.numpy())) if exclude_gap_targets else None
         for ts, prob in predict_fire(model, fire, device, amp, batch_size):
             prob = prob.cpu().numpy()  # synchronises the device
             timing["model"] += time.perf_counter() - tick
             tick = time.perf_counter()
-            target = fire.fire_mask[[t + 1 for t in ts]].numpy()
-            metrics.update(prob, target, np.broadcast_to(valid, target.shape))
+            keep = [i for i, t in enumerate(ts) if gaps is None or not gaps[t + 1]]
+            skipped += len(ts) - len(keep)
+            target = fire.fire_mask[[ts[i] + 1 for i in keep]].numpy()
+            if keep:
+                metrics.update(prob[keep], target, np.broadcast_to(valid, target.shape))
             timing["metrics"] += time.perf_counter() - tick
             tick = time.perf_counter()
-    return {**metrics.compute(), "timing_seconds": {k: round(v, 2) for k, v in timing.items()}}
+    return {**metrics.compute(), "gap_targets_skipped": skipped,
+            "timing_seconds": {k: round(v, 2) for k, v in timing.items()}}  # fmt: skip
+
+
+def extras_of(args: argparse.Namespace) -> tuple[str, ...]:
+    """Extra channel names; ``--history-channels`` is the older spelling of ``--extras history``."""
+    extras = tuple(args.extras)
+    if args.history_channels and "history" not in extras:
+        extras = ("history", *extras)
+    return extras
 
 
 def build_datasets(args: argparse.Namespace) -> tuple[SpreadDataset, list[Path], Stats]:
@@ -116,8 +135,13 @@ def build_datasets(args: argparse.Namespace) -> tuple[SpreadDataset, list[Path],
     val_dirs = materialize_all(val_npz, args.cache_dir, workers=args.cache_workers)
     print(f"cache ready: {len(train_dirs)} train / {len(val_dirs)} val fires in {time.perf_counter() - start:.1f}s",
           flush=True)  # fmt: skip
-    train = SpreadDataset(index_samples(train_dirs, args.history), stats, args.history, crop=args.crop, seed=args.seed,
-                          wind=args.wind_features, history_channels=args.history_channels,
+    refs = index_samples(train_dirs, args.history)
+    if args.exclude_gap_targets:
+        gaps = gap_target_flags(refs)
+        refs = [r for r, gap in zip(refs, gaps, strict=True) if not gap]
+        print(f"gap targets excluded from training: {int(gaps.sum())} samples", flush=True)
+    train = SpreadDataset(refs, stats, args.history, crop=args.crop, seed=args.seed,
+                          wind=args.wind_features, extras=extras_of(args),
                           far_crop_prob=args.far_crop_prob)  # fmt: skip
     return train, val_dirs, stats
 
@@ -156,6 +180,15 @@ def main() -> None:
     parser.add_argument("--far-oversample", type=float, default=1.0,
                         help="Sampling weight of training days with at least --far-min-pixels far fire pixels.")  # fmt: skip
     parser.add_argument("--far-min-pixels", type=int, default=10)
+    parser.add_argument("--extras", nargs="*", default=[], choices=sorted(EXTRAS),
+                        help="Extra per-day channels (fireline.data.extras), appended in this order.")  # fmt: skip
+    parser.add_argument("--extra-root", type=Path, help="Extracted sources (datasets/extra) for --extras firms/hrrr.")
+    parser.add_argument("--source-stats", type=Path, help="Directory with <source>.json training-year statistics.")
+    parser.add_argument("--extra-cache", type=Path, help="Unpack cache for source files (default CACHE_DIR/extra).")
+    parser.add_argument("--drop-features", nargs="*", default=[],
+                        help="Dynamic features to drop (set to the training mean), e.g. ndvi evi2.")
+    parser.add_argument("--exclude-gap-targets", action="store_true",
+                        help="Drop detection-gap target days from training and from validation (checkpoint choice).")
     parser.add_argument("--overfit-batches", type=int, default=0, help="Sanity check: train on N fixed batches.")
     parser.add_argument("--init-encoder", type=Path, help="Encoder state dict to start from (e.g. JEPA encoder.pt).")
     parser.add_argument(
@@ -172,6 +205,7 @@ def main() -> None:
 
     if args.output.exists():
         raise FileExistsError(f"{args.output} exists; refusing to overwrite.")
+    configure_sources(args.extra_root, args.source_stats, args.extra_cache or args.cache_dir / "extra")
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     device = pick_device(args.device)
@@ -200,10 +234,11 @@ def main() -> None:
 
     def val_fires():  # features built once per fire in background workers
         return iterate_fires(val_dirs, stats, args.history, args.workers, wind=args.wind_features,
-                             history_channels=args.history_channels)  # fmt: skip
+                             extras=extras_of(args))  # fmt: skip
 
-    extra = len(WIND_FEATURES) if args.wind_features else len(HISTORY_FEATURES) if args.history_channels else 0
-    model = SpreadModel(history=args.history, extra_channels=extra)
+    extra = len(WIND_FEATURES) if args.wind_features else len(extra_channels(extras_of(args)))
+    model = SpreadModel(history=args.history, extra_channels=extra,
+                        zero_channels=drop_feature_channels(args.drop_features))  # fmt: skip
     if args.freeze_encoder and (args.init_encoder is None) == (not args.random_encoder):
         raise ValueError("--freeze-encoder needs exactly one of --init-encoder and --random-encoder.")
     if args.random_encoder and not args.freeze_encoder:
@@ -259,7 +294,8 @@ def main() -> None:
             record["overfit_batch"] = evaluate(model, [batches[0]], device, amp)  # type: ignore[arg-type]
         elif epoch % args.val_every == 0 or epoch == args.epochs:
             val_start = time.perf_counter()
-            record["validation"] = evaluate_fires(model, val_fires(), device, amp, args.val_batch_size)
+            record["validation"] = evaluate_fires(model, val_fires(), device, amp, args.val_batch_size,
+                                                  exclude_gap_targets=args.exclude_gap_targets)
             record["val_seconds"] = round(time.perf_counter() - val_start, 2)
         checkpoint = {"model": model.state_dict(), "epoch": epoch, "config": config}
         torch.save(checkpoint, args.output / "last.pt")
