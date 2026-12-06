@@ -80,8 +80,6 @@ def test_extras_train_and_eval_paths_match(tmp_path: Path) -> None:
     assert tensors.dynamic.shape[1] == len(DYNAMIC_FEATURES) + len(extra_channels(extras))
     for i, ref in enumerate(refs):
         torch.testing.assert_close(dataset[i]["dynamic"], tensors.dynamic[ref.t - 4 : ref.t + 1], rtol=1e-6, atol=1e-6)
-    legacy = SpreadDataset(refs, stats, history=5, crop=None, history_channels=True)
-    assert legacy.extras == ("history",)
 
 
 def test_gap_target_flags_match_gap_targets(tmp_path: Path) -> None:

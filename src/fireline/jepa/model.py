@@ -1,40 +1,70 @@
-"""Masked JEPA: learn to infer hidden satellite observations (spatial) and tomorrow's change (temporal) in latent space.
+"""Masked JEPA for wildfire spread (an experiment that did not beat supervised training; see the README).
 
-Inputs are the v1 dynamic features plus one ``obs_masked`` flag channel (extra ``obs_masked``; 0 in real data), then
-the static features, so a pretrained encoder loads directly into a ``SpreadModel`` with ``--extras obs_masked``.
+The encoder is the spread model's per-day ``DayEncoder``. It learns without labels by predicting, in latent space:
+- spatial: today's latent on tiles whose satellite observations were hidden (VIIRS M11/I2/I1 and the active-fire mask
+  set to 0, an ``obs_masked`` flag set to 1; weather, terrain and fuel stay visible), and
+- temporal: tomorrow's latent, as today's ("as seen") latent plus a learned change conditioned on tomorrow's forecast.
+Targets come from an EMA copy of the encoder (no gradients); both losses are relative to the no-prediction baseline and
+weighted towards cells near fire; VICReg-style variance/covariance terms guard against collapse. With masking off
+(``mask_prob=0``) the temporal term is the earlier "predict the change" variant (JEPA-change).
 
-Masking (pretraining only): on the last input day (today), blocks of stride-8 cells are hidden. Inside them the satellite
-observation channels (``OBSERVATION_FEATURES``: VIIRS M11/I2/I1 and the active-fire mask) are set to 0 and the flag to 1,
-like clouds or smoke that hide the satellite view; weather, terrain and fuel stay visible. Blocks are placed near today's
-fire with probability ``fire_bias`` (otherwise most hidden tiles would be empty background).
-
-Two objectives, both relative to a no-prediction baseline from the EMA target encoder (no gradients):
-- spatial: predict today's clean latent on the hidden cells. Prediction = target latent of today *as seen* (masked) plus
-  a learned change; loss = error on hidden cells / error of "as seen" on the same cells. An encoder that ignores the
-  observation channels makes both errors small together, so the ratio does not reward that shortcut.
-- temporal: predict tomorrow's clean latent = target latent of today as seen + a learned change, conditioned on
-  tomorrow's forecast; loss relative to "tomorrow = today as seen" (the jepa-02b objective, which passed gate 2b).
-Both are weighted towards cells near fire. VICReg-style variance/covariance terms on today's context latents guard
-against collapse. After pretraining only the context encoder is kept (fine-tuning: ``train.supervised --init-encoder``).
+Inputs: the dynamic features plus one ``obs_masked`` channel (extra ``obs_masked``; 0 in real data), then the static
+features, so the pretrained encoder loads into a ``SpreadModel`` trained with ``--extras obs_masked``.
+Earlier variants (next-day latent, change weighting, frozen-encoder probes) are in the git tag ``experiments-archive``.
 """
 
 from __future__ import annotations
 
 import copy
+import math
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from fireline.data.inputs import DYNAMIC_FEATURES, STATIC_FEATURES
-from fireline.models.jepa import (
-    FORECAST_CHANNELS,
-    STRIDE,
-    channel_layer_norm,
-    near_fire_cells,
-    variance_covariance,
-)
 from fireline.models.spread import FIRE_CHANNEL, ConvBlock, DayEncoder, encode_days
+
+FORECAST_CHANNELS = tuple(
+    DYNAMIC_FEATURES.index(n)
+    for n in ("forecast_precipitation", "forecast_wind_speed", "forecast_temperature", "forecast_specific_humidity")
+)
+STRIDE = 8
+
+
+def channel_layer_norm(x: torch.Tensor) -> torch.Tensor:
+    """Layer norm over the channel dimension of (B, C, h, w) maps, without learned parameters."""
+    return F.layer_norm(x.movedim(1, -1), x.shape[1:2]).movedim(-1, 1)
+
+
+def near_fire_cells(fire_today: torch.Tensor, fire_tomorrow: torch.Tensor, radius: int = 2) -> torch.Tensor:
+    """(B, H, W) masks -> (B, h, w) bool: cells within ``radius`` cells of fire on either day (at stride 8)."""
+    fire = torch.maximum(fire_today, fire_tomorrow).float()[:, None]
+    cells = F.max_pool2d(fire, STRIDE, STRIDE)
+    return F.max_pool2d(cells, 2 * radius + 1, 1, radius)[:, 0] > 0
+
+
+def variance_covariance(z: torch.Tensor, eps: float = 1e-4) -> tuple[torch.Tensor, torch.Tensor]:
+    """VICReg terms on latents (N, C): hinge on per-channel std below 1, and mean squared off-diagonal covariance."""
+    z = z - z.mean(0)
+    std = torch.sqrt(z.var(0) + eps)
+    variance = F.relu(1 - std).mean()
+    cov = (z.T @ z) / max(z.shape[0] - 1, 1)
+    off_diagonal = cov - torch.diag(torch.diag(cov))
+    return variance, (off_diagonal**2).sum() / z.shape[1]
+
+
+def effective_rank(z: torch.Tensor) -> float:
+    """exp(entropy) of the normalised singular values of centred latents (N, C); between 1 and C."""
+    s = torch.linalg.svdvals(z - z.mean(0))
+    p = s / s.sum().clamp(min=1e-12)
+    return float(torch.exp(-(p * torch.log(p.clamp(min=1e-12))).sum()))
+
+
+def momentum_schedule(step: int, total: int, start: float = 0.996, end: float = 1.0) -> float:
+    """Cosine increase of the EMA momentum from ``start`` to ``end`` over training (as in BYOL / I-JEPA)."""
+    return end - (end - start) * (math.cos(math.pi * min(step, total) / max(total, 1)) + 1) / 2
+
 
 OBSERVATION_FEATURES = ("viirs_m11", "viirs_i2", "viirs_i1", "active_fire")
 OBSERVATION_CHANNELS = tuple(DYNAMIC_FEATURES.index(n) for n in OBSERVATION_FEATURES)

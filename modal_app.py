@@ -4,11 +4,10 @@
     modal run -e fireline --detach modal_app.py::baselines --run-name baselines-01 --confirm-run
     modal run -e fireline --detach modal_app.py::train_supervised --run-name unet-smoke-01 --epochs 1 --confirm-run
     modal run -e fireline --detach modal_app.py::distance --run-name distance-01 --confirm-run
-    modal run -e fireline --detach modal_app.py::train_jepa --run-name jepa-01 --confirm-run
+    modal run -e fireline --detach modal_app.py::jepa --run-name mjepa-01 --confirm-run
     modal run -e fireline --detach modal_app.py::far_fire --run-name far-fire-01 --confirm-run
     modal run -e fireline --detach modal_app.py::train_wind --run-name unet-wind-01 --confirm-run
-    modal run -e fireline --detach modal_app.py::test_year --run-name test-2021-01 --confirm-run   # scored ONCE
-    modal run -e fireline --detach modal_app.py::train_probe --run-name jepa-02b-probe-r2 --encoder-run jepa-02b-pretrain --confirm-run
+    modal run -e fireline --detach modal_app.py::test_v3 --run-name test-2021-v3 --confirm-run   # scored ONCE
     modal run -e fireline --detach modal_app.py::train_v2 --run-name v2-seed-1 --variant base --seed 1 --confirm-run
 
 All Fireline apps and volumes live in the Modal environment `fireline` (not the shared default `main`). Always pass
@@ -148,18 +147,9 @@ def composite_leak_stages(run_name: str, *, years: tuple[int, ...] = WSTS_YEARS,
     ]  # fmt: skip
 
 
-TRAIN_YEARS, VALIDATION_YEARS = (2018, 2019), (2020,)  # the test year is used only by test_year_stages
+TRAIN_YEARS, VALIDATION_YEARS = (2018, 2019), (2020,)  # the test year is used only by test_v3_stages
 TEST_YEARS = (2021,)
 # Final configuration of each arm, selected on validation (best.pt = highest validation AP), scored once on the test year.
-TEST_ARMS = {
-    "supervised": "unet-sup-02",
-    "wind": "unet-wind-01",
-    "jepa_b": "jepa-02b-probe-r2",
-    "jepa_01": "jepa-01-probe",
-    "random_encoder": "probe-random-03",
-}
-
-
 def baselines_stages(run_name: str) -> list[list[str]]:
     """Normalisation statistics from the training years, then persistence baselines on validation and training years."""
     reports = DATA / "reports" / validate_name(run_name)
@@ -176,45 +166,28 @@ def baselines_stages(run_name: str) -> list[list[str]]:
 
 
 def train_supervised_stages(run_name: str, *, epochs: int, batch_size: int = 32, workers: int = 4,
-                            seed: int = 0, val_every: int = 1, random_frozen_encoder: bool = False) -> list[list[str]]:  # fmt: skip
+                            seed: int = 0, val_every: int = 1) -> list[list[str]]:  # fmt: skip
     """Supervised spread model on train 2018-2019, validated on 2020 every epoch; caches fires on local disk."""
     return [module(
         "train.supervised", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
         "--cache-dir", "/tmp/fireline-cache", "--output", str(DATA / "runs" / validate_name(run_name)),
         "--epochs", str(epochs), "--batch-size", str(batch_size), "--workers", str(workers),
         "--cache-workers", str(workers), "--seed", str(seed), "--val-every", str(val_every), "--amp", "--device", "cuda",
-        *(["--freeze-encoder", "--random-encoder"] if random_frozen_encoder else []),
     )]  # fmt: skip
 
 
-def train_jepa_stages(run_name: str, *, pretrain_epochs: int = 30, probe_epochs: int = 30, val_every: int = 2,
-                      seed: int = 0, weighting: str = "near_fire", target_mode: str = "state") -> list[list[str]]:  # fmt: skip
-    """JEPA pretraining on 2018-2019, then the frozen-encoder probe (gate 2c) with the supervised recipe."""
-    validate_name(run_name)
-    common = ["--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS), "--cache-dir", "/tmp/fireline-cache",
-              "--batch-size", "32", "--workers", "4", "--cache-workers", "4", "--seed", str(seed), "--amp", "--device", "cuda"]  # fmt: skip
-    pretrain, probe = DATA / "runs" / f"{run_name}-pretrain", DATA / "runs" / f"{run_name}-probe"
-    return [
-        module("train.jepa", *common, "--output", str(pretrain), "--epochs", str(pretrain_epochs), "--eval-every", "5",
-               "--weighting", weighting, "--target-mode", target_mode),
-        module("train.supervised", *common, "--output", str(probe), "--epochs", str(probe_epochs),
-               "--val-every", str(val_every), "--init-encoder", str(pretrain / "encoder.pt"), "--freeze-encoder"),
-    ]  # fmt: skip
-
-
-def masked_jepa_stages(run_name: str, *, pretrain_epochs: int = 30, finetune_epochs: int = 30, seed: int = 0,
-                       mask_ratio: tuple[float, float] = (0.25, 0.5), fire_bias: float = 0.7) -> list[list[str]]:  # fmt: skip
-    """Masked JEPA (data v1 inputs): pretraining on 2018-2019 with checks on 2020; the pre-registered check gate
-    (stops here if pretraining failed); end-to-end fine-tuning of the whole spread model from the pretrained encoder
+def jepa_stages(run_name: str, *, pretrain_epochs: int = 30, finetune_epochs: int = 30, seed: int = 0,
+                mask_ratio: tuple[float, float] = (0.25, 0.5), fire_bias: float = 0.7) -> list[list[str]]:  # fmt: skip
+    """Masked JEPA (data v1 inputs): pretraining on 2018-2019 with checks on 2020 and the pre-registered gate (the job
+    stops if pretraining failed); end-to-end fine-tuning of the whole spread model from the pretrained encoder
     with the unet-sup-02 recipe (nothing frozen); AP by ring and far-fire cells on validation 2020."""
     validate_name(run_name)
     common = ["--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS), "--cache-dir", "/tmp/fireline-cache",
               "--batch-size", "32", "--workers", "4", "--cache-workers", "4", "--seed", str(seed), "--amp", "--device", "cuda"]  # fmt: skip
     pretrain, finetune = DATA / "runs" / f"{run_name}-pretrain", DATA / "runs" / f"{run_name}-finetune"
     return [
-        module("train.masked_jepa", *common, "--output", str(pretrain), "--epochs", str(pretrain_epochs),
-               "--eval-every", "5", "--mask-ratio", *map(str, mask_ratio), "--fire-bias", str(fire_bias)),
-        module("train.check_gate", "--metrics", str(pretrain / "metrics.jsonl")),
+        module("jepa.pretrain", *common, "--output", str(pretrain), "--epochs", str(pretrain_epochs),
+               "--eval-every", "5", "--mask-ratio", *map(str, mask_ratio), "--fire-bias", str(fire_bias), "--gate"),
         module("train.supervised", *common, "--output", str(finetune), "--epochs", str(finetune_epochs),
                "--val-every", "2", "--init-encoder", str(pretrain / "encoder.pt"), "--extras", "obs_masked"),
         module("eval.rings", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
@@ -223,16 +196,6 @@ def masked_jepa_stages(run_name: str, *, pretrain_epochs: int = 30, finetune_epo
                "--device", "cuda", "--amp", "--workers", "4", "--samples-for", "best", "--cells", "8", "4",
                "--report", str(DATA / "reports" / run_name / "rings-2020.json")),
     ]  # fmt: skip
-
-
-def jepa_baselines_stages(run_name: str, *, pretrain_run: str = "mjepa-01-pretrain") -> list[list[str]]:
-    """Evaluation only: a pretrained masked JEPA against stronger baselines (yesterday's latent, today's clean
-    latent, unmasked temporal) on validation 2020, with the same fixed-seed masks as its pretraining checks."""
-    return [module("eval.jepa_baselines", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
-                   "--cache-dir", "/tmp/fireline-cache", "--years", *map(str, VALIDATION_YEARS),
-                   "--checkpoint", str(DATA / "runs" / validate_name(pretrain_run) / "jepa.pt"),
-                   "--report", str(DATA / "reports" / validate_name(run_name) / "baselines-2020.json"),
-                   "--device", "cuda", "--amp", "--workers", "4")]  # fmt: skip
 
 
 def label_efficiency_stages(run_name: str, *, fraction: float = 0.1, pretrain_run: str = "mjepa-01-pretrain",
@@ -273,15 +236,6 @@ def far_fire_stages(run_name: str, *, model_run: str = "unet-sup-02") -> list[li
     ]  # fmt: skip
 
 
-def train_probe_stages(run_name: str, *, encoder_run: str, seed: int = 0) -> list[list[str]]:
-    """Frozen-encoder probe from an existing pretraining run's encoder.pt, with the train_jepa probe recipe."""
-    _, probe = train_jepa_stages("probe-template", seed=seed)
-    probe = list(probe)
-    probe[probe.index("--output") + 1] = str(DATA / "runs" / validate_name(run_name))
-    probe[probe.index("--init-encoder") + 1] = str(DATA / "runs" / validate_name(encoder_run) / "encoder.pt")
-    return [probe]
-
-
 def train_wind_stages(run_name: str, *, baseline_run: str = "unet-sup-02", seed: int = 0) -> list[list[str]]:
     """unet-sup-02 recipe plus wind/distance features, then AP by ring for both models on validation 2020."""
     (train,) = train_supervised_stages(run_name, epochs=30, val_every=2, seed=seed)
@@ -299,8 +253,7 @@ def train_wind_stages(run_name: str, *, baseline_run: str = "unet-sup-02", seed:
 
 V2_VARIANTS: dict[str, list[str]] = {
     "base": [],  # the unet-sup-02 recipe; other seeds measure run-to-run noise
-    "far": ["--far-weight", "5", "--far-crop-prob", "0.5", "--far-oversample", "3"],  # far-fire focus
-    "history": ["--history-channels"],  # fire-history channels per input day
+    "history": ["--extras", "history"],  # fire-history channels per input day
     # data v3, phase A (gap-aware): detection-gap target days are excluded from training and checkpoint choice
     "gap": ["--exclude-gap-targets"],
     "missing": ["--exclude-gap-targets", "--extras", "missing"],  # plus missing-data input flags
@@ -350,21 +303,23 @@ def train_v2_stages(run_name: str, *, variant: str, seed: int = 0, reference_run
     return [[*train, *V2_VARIANTS[variant], *source_args(variant)], rings]
 
 
-def test_year_stages(run_name: str) -> list[list[str]]:
-    """The single test-year evaluation: AP by ring for every arm's best checkpoint and the baselines, plus the far-fire
-    diagnosis of 2021. Per-sample counts for the supervised model feed the report's examples."""
-    reports = DATA / "reports" / validate_name(run_name)
-    data = str(DATA / "processed" / "wsts")
-    checkpoints = [
-        arg for name, run in TEST_ARMS.items() for arg in ("--checkpoint", f"{name}={DATA / 'runs' / run / 'best.pt'}")
-    ]
-    return [
-        module("eval.rings", "--data", data, "--stats", str(STATS), "--cache-dir", "/tmp/fireline-cache",
-               "--years", *map(str, TEST_YEARS), *checkpoints, "--device", "cuda", "--amp", "--workers", "4",
-               "--samples-for", "supervised", "--report", str(reports / "rings-2021.json")),
-        module("analysis.far_fire", "--data", data, "--years", *map(str, TEST_YEARS),
-               "--report", str(reports / "far-fire-2021.json")),
-    ]  # fmt: skip
+V3_TEST_ARMS = {  # the v3 test-year evaluation (scored once): v1 recipe seeds and the adopted v3 recipe (base + FIRMS)
+    "v1_seed0": "unet-sup-02", "v1_seed1": "v2-seed-1", "v1_seed2": "v2-seed-2",
+    "firms_seed0": "v3-firms-0", "firms_seed1": "v3-firms-1", "firms_seed2": "v3-firms-2",
+}  # fmt: skip
+
+
+def test_v3_stages(run_name: str) -> list[list[str]]:
+    """Second look at the test year 2021 (once): best checkpoints of the three v1 seeds and the three base + FIRMS seeds,
+    AP by ring (all days and gap-free) and far-fire cells. The v1 models read the standard channels only."""
+    checkpoints = [arg for name, run in V3_TEST_ARMS.items()
+                   for arg in ("--checkpoint", f"{name}={DATA / 'runs' / run / 'best.pt'}")]  # fmt: skip
+    return [module(
+        "eval.rings", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
+        "--cache-dir", "/tmp/fireline-cache", "--years", *map(str, TEST_YEARS), *checkpoints,
+        "--device", "cuda", "--amp", "--workers", "4", "--cells", "8", "4",
+        "--report", str(DATA / "reports" / validate_name(run_name) / "rings-2021.json"), *source_args("firms"),
+    )]  # fmt: skip
 
 
 def distance_stages(run_name: str) -> list[list[str]]:
@@ -634,22 +589,14 @@ def baselines(run_name: str, work_seconds: int = 1200, confirm_run: bool = False
 
 @app.local_entrypoint()
 def train_supervised(run_name: str, epochs: int, batch_size: int = 32, seed: int = 0, val_every: int = 1,
-                     random_frozen_encoder: bool = False, work_seconds: int = 1800, confirm_run: bool = False) -> None:  # fmt: skip
-    stages = train_supervised_stages(run_name, epochs=epochs, batch_size=batch_size, seed=seed, val_every=val_every,
-                                     random_frozen_encoder=random_frozen_encoder)  # fmt: skip
+                     work_seconds: int = 1800, confirm_run: bool = False) -> None:  # fmt: skip
+    stages = train_supervised_stages(run_name, epochs=epochs, batch_size=batch_size, seed=seed, val_every=val_every)
     submit(run_name, stages, work_seconds, confirm_run, target=run_gpu)
 
 
 @app.local_entrypoint()
 def distance(run_name: str, work_seconds: int = 900, confirm_run: bool = False) -> None:
     submit(run_name, distance_stages(run_name), work_seconds, confirm_run)
-
-
-@app.local_entrypoint()
-def jepa_baselines(run_name: str, pretrain_run: str = "mjepa-01-pretrain", work_seconds: int = 1200,
-                   confirm_run: bool = False) -> None:  # fmt: skip
-    submit(run_name, jepa_baselines_stages(run_name, pretrain_run=pretrain_run), work_seconds, confirm_run,
-           target=run_gpu)  # fmt: skip
 
 
 @app.local_entrypoint()
@@ -660,17 +607,9 @@ def label_efficiency(run_name: str, fraction: float = 0.1, pretrain_run: str = "
 
 
 @app.local_entrypoint()
-def masked_jepa(run_name: str, seed: int = 0, work_seconds: int = 7200, confirm_run: bool = False) -> None:
-    submit(run_name, masked_jepa_stages(run_name, seed=seed), work_seconds, confirm_run, target=run_gpu)
-
-
-@app.local_entrypoint()
-def train_jepa(run_name: str, pretrain_epochs: int = 30, probe_epochs: int = 30, val_every: int = 2, seed: int = 0,
-               weighting: str = "near_fire", target_mode: str = "state", work_seconds: int = 7200,
-               confirm_run: bool = False) -> None:  # fmt: skip
-    stages = train_jepa_stages(run_name, pretrain_epochs=pretrain_epochs, probe_epochs=probe_epochs,
-                               val_every=val_every, seed=seed, weighting=weighting, target_mode=target_mode)  # fmt: skip
-    submit(run_name, stages, work_seconds, confirm_run, target=run_gpu)
+def jepa(run_name: str, seed: int = 0, work_seconds: int = 7200, confirm_run: bool = False) -> None:
+    """Masked JEPA pretraining (with the gate) and end-to-end fine-tuning; see jepa_stages."""
+    submit(run_name, jepa_stages(run_name, seed=seed), work_seconds, confirm_run, target=run_gpu)
 
 
 @app.local_entrypoint()
@@ -681,13 +620,6 @@ def far_fire(run_name: str, work_seconds: int = 1800, confirm_run: bool = False)
 @app.local_entrypoint()
 def train_wind(run_name: str, seed: int = 0, work_seconds: int = 4500, confirm_run: bool = False) -> None:
     submit(run_name, train_wind_stages(run_name, seed=seed), work_seconds, confirm_run, target=run_gpu)
-
-
-@app.local_entrypoint()
-def train_probe(run_name: str, encoder_run: str, seed: int = 0, work_seconds: int = 3600,
-                confirm_run: bool = False) -> None:  # fmt: skip
-    submit(run_name, train_probe_stages(run_name, encoder_run=encoder_run, seed=seed), work_seconds, confirm_run,
-           target=run_gpu)  # fmt: skip
 
 
 def eval_checkpoints_stages(run_name: str, runs: dict[str, str], *, sources: bool = False) -> list[list[str]]:
@@ -775,5 +707,7 @@ def train_v2(run_name: str, variant: str, seed: int = 0, reference_run: str = ""
 
 
 @app.local_entrypoint()
-def test_year(run_name: str, work_seconds: int = 2400, confirm_run: bool = False) -> None:
-    submit(run_name, test_year_stages(run_name), work_seconds, confirm_run, target=run_gpu)
+def test_v3(run_name: str, work_seconds: int = 1800, confirm_run: bool = False) -> None:
+    submit(run_name, test_v3_stages(run_name), work_seconds, confirm_run, target=run_gpu)
+
+

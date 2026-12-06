@@ -59,17 +59,30 @@ def _vector_indices(names: tuple[str, ...], pairs: tuple[tuple[str, str], ...]) 
 
 
 _DYNAMIC_VECTORS = _vector_indices(DYNAMIC_FEATURES, VECTOR_PAIRS)
+
+
+def wind_vector_indices(channels: tuple[str, ...] | list[str]) -> list[tuple[int, int]]:
+    """(east, north) index pairs of every ``<name>_u`` / ``<name>_v`` channel pair in a dynamic channel list, e.g. the
+    standard ``wind_u``/``wind_v`` plus extra channels such as HRRR's ``analysis_afternoon_u``/``_v``."""
+    channels = list(channels)
+    return [(i, channels.index(name[:-2] + "_v")) for i, name in enumerate(channels)
+            if name.endswith("_u") and name[:-2] + "_v" in channels]  # fmt: skip
 _STATIC_VECTORS = _vector_indices(STATIC_FEATURES, STATIC_VECTOR_PAIRS)
 
 
-def transform(sample: Sample, hflip: bool, vflip: bool, rotations: int) -> Sample:
+def transform(sample: Sample, hflip: bool, vflip: bool, rotations: int,
+              dynamic_vectors: list[tuple[int, int]] | None = None) -> Sample:  # fmt: skip
     """Flip/rotate images and rotate the (east, north) vector features to match. Row 0 is north (north-up rasters).
+
+    ``dynamic_vectors``: (east, north) channel pairs of ``sample.dynamic``; default the standard wind. Samples with
+    extra channels must pass all their pairs (``wind_vector_indices``), or those vectors keep a stale direction.
 
     hflip mirrors east-west (east -> -east); vflip mirrors north-south (north -> -north); each 90-degree
     counter-clockwise rotation maps (east, north) to (-north, east).
     """
     dynamic, static, target = sample.dynamic.copy(), sample.static.copy(), sample.target.copy()
-    for array, pairs, channel_axis in ((dynamic, _DYNAMIC_VECTORS, 1), (static, _STATIC_VECTORS, 0)):
+    vectors = _DYNAMIC_VECTORS if dynamic_vectors is None else dynamic_vectors
+    for array, pairs, channel_axis in ((dynamic, vectors, 1), (static, _STATIC_VECTORS, 0)):
         for e, n in pairs:
             east, north = np.take(array, e, axis=channel_axis), np.take(array, n, axis=channel_axis)
             if hflip:
@@ -94,8 +107,9 @@ def transform(sample: Sample, hflip: bool, vflip: bool, rotations: int) -> Sampl
     return Sample(*(np.ascontiguousarray(geometric(x)) for x in (dynamic, static, target)))
 
 
-def random_transform(sample: Sample, rng: np.random.Generator) -> Sample:
-    return transform(sample, bool(rng.integers(2)), bool(rng.integers(2)), int(rng.integers(4)))
+def random_transform(sample: Sample, rng: np.random.Generator,
+                     dynamic_vectors: list[tuple[int, int]] | None = None) -> Sample:  # fmt: skip
+    return transform(sample, bool(rng.integers(2)), bool(rng.integers(2)), int(rng.integers(4)), dynamic_vectors)
 
 
 def pad_to_multiple(sample: Sample, multiple: int = 32, mode: str = "reflect") -> tuple[Sample, np.ndarray]:

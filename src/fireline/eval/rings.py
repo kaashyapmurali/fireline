@@ -88,7 +88,7 @@ def sample_counts(prob: np.ndarray, tomorrow: np.ndarray, rings: np.ndarray, val
 
 
 def checkpoint_extras(config: dict) -> tuple[str, ...]:
-    """Extra channel names recorded in a checkpoint's config (``history_channels`` is the older spelling)."""
+    """Extra channel names recorded in a checkpoint's config (v2 checkpoints recorded ``history_channels``)."""
     extras = tuple(config.get("extras") or ())
     if config.get("history_channels") and "history" not in extras:
         extras = ("history", *extras)
@@ -97,11 +97,11 @@ def checkpoint_extras(config: dict) -> tuple[str, ...]:
 
 def evaluate(models: dict[str, SpreadModel], fire_dirs: list[Path], stats: Stats, device: torch.device,
              workers: int = 4, batch_size: int = 4, amp: bool = False, sample_model: str | None = None,
-             cells: tuple[int, ...] = (), history_channels: bool = False, extras: tuple[str, ...] = ()) -> dict:  # fmt: skip
+             cells: tuple[int, ...] = (), extras: tuple[str, ...] = ()) -> dict:  # fmt: skip
     """``extras``: the extra channels of the models that use any (all such models must share them); models without
     extras read only the standard channels. Every metric is also reported with detection-gap target days excluded
     (``results_no_gaps``, ``cells_no_gaps``; see ``fireline.data.gaps``)."""
-    extras = tuple(extras) or (("history",) if history_channels else ())
+    extras = tuple(extras)
     scorers = ["persistence", "neighbourhood", *models]
     metrics = {s: {g: PixelMetrics() for g in GROUPS} for s in scorers}
     metrics_ng = {s: {g: PixelMetrics() for g in GROUPS} for s in scorers}

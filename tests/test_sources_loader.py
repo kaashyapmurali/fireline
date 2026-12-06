@@ -131,3 +131,28 @@ def test_channel_stats_ignore_nans(tmp_path: Path, monkeypatch) -> None:
     assert result["mean"][0] == 0.0
     assert result["std"][0] == pytest.approx(float(np.sqrt((sparse[sparse != 0] ** 2).mean())), rel=1e-5)
     assert result["finite_share"][1] == pytest.approx(8 / 9)
+
+
+def test_augmentation_rotates_hrrr_wind_vectors(tmp_path: Path, monkeypatch) -> None:
+    """Every (east, north) pair, including HRRR's extra wind channels, turns with the image (bug found after v3-all)."""
+    from fireline.data.inputs import DYNAMIC_FEATURES
+    from fireline.data.samples import Sample, transform, wind_vector_indices
+
+    channels = [*DYNAMIC_FEATURES, *extra_channels(("hrrr",))]
+    pairs = wind_vector_indices(channels)
+    named = {(channels[e], channels[n]) for e, n in pairs}
+    assert ("wind_u", "wind_v") in named and len(pairs) == 5
+    for kind in ("analysis", "forecast"):
+        for name in ("afternoon", "max_speed"):
+            assert (f"{kind}_{name}_u", f"{kind}_{name}_v") in named
+    fire, record, _ = _setup(tmp_path, monkeypatch, "hrrr")
+    accumulator = StatsAccumulator()
+    accumulator.add(record)
+    dataset = SpreadDataset(index_samples([fire], 5), accumulator.result((2019,)), 5, crop=32, extras=("hrrr",))
+    assert dataset.vectors == pairs
+    dynamic = np.zeros((1, len(channels), 4, 4), np.float32)
+    e, n = channels.index("forecast_afternoon_u"), channels.index("forecast_afternoon_v")
+    dynamic[:, e] = 1.0  # wind blowing east
+    out = transform(Sample(dynamic, np.zeros((21, 4, 4), np.float32), np.zeros((4, 4), np.float32)), False, False, 1,
+                    pairs)  # fmt: skip
+    assert np.allclose(out.dynamic[:, e], 0.0) and np.allclose(out.dynamic[:, n], 1.0)  # 90 deg CCW: east -> north

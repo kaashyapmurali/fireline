@@ -9,13 +9,19 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from fireline.analysis.far_fire import far_region
 from fireline.data.cache import open_cached
 from fireline.data.convert import FireRecord
-from fireline.data.extras import build_extras
+from fireline.data.extras import build_extras, extra_channels
 from fireline.data.gaps import daily_counts, gap_targets
-from fireline.data.inputs import FULL, Stats, Window, raw_dynamic, raw_static, standardize
-from fireline.data.samples import Sample, choose_crop, pad_to_multiple, random_transform, target_days
+from fireline.data.inputs import DYNAMIC_FEATURES, FULL, Stats, Window, raw_dynamic, raw_static, standardize
+from fireline.data.samples import (
+    Sample,
+    choose_crop,
+    pad_to_multiple,
+    random_transform,
+    target_days,
+    wind_vector_indices,
+)
 from fireline.data.schema import NO_FIRE
 from fireline.data.wind_features import wind_features
 
@@ -32,18 +38,6 @@ def index_samples(fire_dirs: list[Path], history: int, min_history: int = 5) -> 
         n_days = int(np.load(fire / "fire_hour.npy", mmap_mode="r").shape[0])
         refs += [SampleRef(fire, t) for t in target_days(n_days, history, min_history)]
     return refs
-
-
-def far_fire_pixels(refs: list[SampleRef]) -> np.ndarray:
-    """Number of tomorrow's fire pixels in the far region of today's fire, per sample (reads only two masks each)."""
-    counts = np.zeros(len(refs), dtype=np.int64)
-    masks: dict[Path, np.ndarray] = {}
-    for i, ref in enumerate(refs):
-        if ref.fire not in masks:
-            masks[ref.fire] = np.load(ref.fire / "fire_hour.npy", mmap_mode="r")
-        today, tomorrow = masks[ref.fire][ref.t] != NO_FIRE, masks[ref.fire][ref.t + 1] != NO_FIRE
-        counts[i] = int((tomorrow & far_region(today)).sum())
-    return counts
 
 
 def gap_target_flags(refs: list[SampleRef]) -> np.ndarray:
@@ -65,21 +59,19 @@ class SpreadDataset(Dataset):
     """
 
     def __init__(self, refs: list[SampleRef], stats: Stats, history: int, crop: int | None, seed: int = 0,
-                 next_day: bool = False, wind: bool = False, history_channels: bool = False,
-                 far_crop_prob: float = 0.0, extras: tuple[str, ...] = ()) -> None:  # fmt: skip
+                 next_day: bool = False, wind: bool = False, extras: tuple[str, ...] = ()) -> None:  # fmt: skip
         """``next_day``: append day t + 1 to ``dynamic`` (JEPA pretraining target); the target mask is unchanged.
 
-        ``extras``: names from ``fireline.data.extras.EXTRAS`` appended per input day, in order;
-        ``history_channels`` is the older spelling of ``extras=("history",)``. ``far_crop_prob``: with this
-        probability, choose the training crop around tomorrow's far fire (more than 5 px from today's) when there is
-        any, instead of around all of tomorrow's fire.
+        ``extras``: names from ``fireline.data.extras.EXTRAS`` appended per input day, in order.
         """
-        extras = tuple(extras) or (("history",) if history_channels else ())
+        extras = tuple(extras)
         if extras and wind:
             raise ValueError("Extra channels cannot be combined with wind features.")
         self.refs, self.stats, self.history, self.crop, self.next_day = refs, stats, history, crop, next_day
         self.wind = wind  # append fireline.data.wind_features after cropping/augmentation
-        self.extras, self.far_crop_prob = extras, far_crop_prob
+        self.extras = extras
+        # every (east, north) pair, including extras such as HRRR wind, is rotated with the image in augmentation
+        self.vectors = wind_vector_indices([*DYNAMIC_FEATURES, *extra_channels(extras)])
         self.seed = seed
         self._records: dict[Path, FireRecord] = {}
         self._rng = np.random.default_rng(seed)
@@ -111,15 +103,11 @@ class SpreadDataset(Dataset):
         record = self._record(ref.fire)
         input_fire = np.asarray(record.fire_hour[ref.t - self.history + 1 : ref.t + 1]) != NO_FIRE
         target = np.asarray(record.fire_hour[ref.t + 1]) != NO_FIRE
-        if self.far_crop_prob and self._rng.random() < self.far_crop_prob:
-            far = target & far_region(input_fire[-1])
-            if far.any():
-                target = far
         return choose_crop(input_fire, target, self.crop, self._rng)  # type: ignore[arg-type]
 
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         if self.crop is not None:
-            sample = random_transform(self.raw_sample(index, self.crop_window(index)), self._rng)
+            sample = random_transform(self.raw_sample(index, self.crop_window(index)), self._rng, self.vectors)
             valid = np.ones(sample.target.shape, dtype=bool)
         else:
             sample, valid = pad_to_multiple(self.raw_sample(index), 32)

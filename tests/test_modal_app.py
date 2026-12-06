@@ -137,25 +137,12 @@ def test_distance_stages_skip_the_test_year() -> None:
     assert [s[4] for s in stages] == ["distance", "distance"] and all("2021" not in s for s in stages)
 
 
-def test_jepa_stages_pretrain_then_probe_with_frozen_encoder() -> None:
-    pretrain, probe = modal_app.train_jepa_stages("jepa-01")
-    assert (
-        pretrain[3] == "fireline.train.jepa"
-        and pretrain[pretrain.index("--output") + 1] == "/data/runs/jepa-01-pretrain"
-    )
-    assert probe[3] == "fireline.train.supervised" and "--freeze-encoder" in probe
-    assert probe[probe.index("--init-encoder") + 1] == "/data/runs/jepa-01-pretrain/encoder.pt"
-    supervised = modal_app.train_supervised_stages("x", epochs=30, val_every=2)[0]
-    for flag in ("--batch-size", "--epochs", "--val-every", "--seed", "--stats"):  # same recipe as unet-sup-02
-        assert probe[probe.index(flag) + 1] == supervised[supervised.index(flag) + 1]
-
-
-def test_masked_jepa_pretrains_gates_then_fine_tunes_everything() -> None:
-    pretrain, gate, finetune, rings = modal_app.masked_jepa_stages("mjepa-01")
-    assert pretrain[3] == "fireline.train.masked_jepa" and gate[3] == "fireline.train.check_gate"
-    assert gate[gate.index("--metrics") + 1] == "/data/runs/mjepa-01-pretrain/metrics.jsonl"
+def test_jepa_pretrains_with_the_gate_then_fine_tunes_everything() -> None:
+    pretrain, finetune, rings = modal_app.jepa_stages("mjepa-01")
+    assert pretrain[3] == "fireline.jepa.pretrain" and "--gate" in pretrain
+    assert pretrain[pretrain.index("--output") + 1] == "/data/runs/mjepa-01-pretrain"
     assert finetune[finetune.index("--init-encoder") + 1] == "/data/runs/mjepa-01-pretrain/encoder.pt"
-    assert "--freeze-encoder" not in finetune and finetune[finetune.index("--extras") + 1] == "obs_masked"
+    assert finetune[finetune.index("--extras") + 1] == "obs_masked"
     reference = modal_app.train_supervised_stages("x", epochs=30, val_every=2)[0]
     for flag in ("--batch-size", "--epochs", "--val-every", "--seed", "--stats", "--workers"):  # unet-sup-02 recipe
         assert finetune[finetune.index(flag) + 1] == reference[reference.index(flag) + 1]
@@ -163,52 +150,16 @@ def test_masked_jepa_pretrains_gates_then_fine_tunes_everything() -> None:
     assert rings[rings.index("--checkpoint") + 1] == "best=/data/runs/mjepa-01-finetune/best.pt"
 
 
-def test_jepa_baselines_stage_reads_the_pretrained_model_and_skips_the_test_year() -> None:
-    (stage,) = modal_app.jepa_baselines_stages("mjepa-baselines-01")
-    assert stage[3] == "fireline.eval.jepa_baselines" and "2021" not in stage
-    assert stage[stage.index("--checkpoint") + 1] == "/data/runs/mjepa-01-pretrain/jepa.pt"
-    assert stage[stage.index("--report") + 1] == "/data/reports/mjepa-baselines-01/baselines-2020.json"
-
-
 def test_label_efficiency_arms_differ_only_in_the_encoder_start() -> None:
     sup, jepa, rings = modal_app.label_efficiency_stages("labeff-01")
     assert jepa[jepa.index("--init-encoder") + 1] == "/data/runs/mjepa-01-pretrain/encoder.pt"
-    assert "--init-encoder" not in sup and "--freeze-encoder" not in jepa
+    assert "--init-encoder" not in sup
     strip = lambda s: [a for a in s if a not in ("/data/runs/labeff-01-sup", "/data/runs/labeff-01-jepa")]
     i = jepa.index("--init-encoder")
     assert strip(sup) == strip(jepa[:i] + jepa[i + 2 :])  # identical otherwise (subset, seed, recipe, extras)
     assert sup[sup.index("--train-fraction") + 1] == "0.1" and sup[sup.index("--extras") + 1] == "obs_masked"
     names = [rings[i + 1].split("=")[0] for i, a in enumerate(rings) if a == "--checkpoint"]
     assert names == ["sup_best", "sup_last", "jepa_best", "jepa_last"] and "2021" not in rings
-
-
-def test_check_gate_rules() -> None:
-    from fireline.train.check_gate import evaluate
-
-    good = {"effective_rank": 100.0, "min_channel_std": 0.2, "spatial_over_baseline_near_fire": 0.7,
-            "temporal_over_copy_near_fire": 0.66}  # fmt: skip
-    assert evaluate(good, 32, 0.9, 0.9) == []
-    assert len(evaluate({**good, "effective_rank": 10.0, "spatial_over_baseline_near_fire": 0.95}, 32, 0.9, 0.9)) == 2
-    assert evaluate({**good, "temporal_over_copy_near_fire": float("nan")}, 32, 0.9, 0.9)  # NaN fails
-
-
-def test_random_frozen_encoder_control_matches_the_probe_recipe() -> None:
-    (control,) = modal_app.train_supervised_stages(
-        "probe-random-01", epochs=30, val_every=2, random_frozen_encoder=True
-    )
-    _, probe = modal_app.train_jepa_stages("jepa-01")
-    assert "--freeze-encoder" in control and "--random-encoder" in control and "--init-encoder" not in control
-    for flag in ("--batch-size", "--epochs", "--val-every", "--seed", "--stats", "--workers"):
-        assert control[control.index(flag) + 1] == probe[probe.index(flag) + 1]
-
-
-def test_jepa_variants_pass_their_switches() -> None:
-    (pretrain, _) = modal_app.train_jepa_stages("jepa-02b", target_mode="change")
-    assert pretrain[pretrain.index("--target-mode") + 1] == "change"
-    assert pretrain[pretrain.index("--weighting") + 1] == "near_fire"
-    (pretrain, _) = modal_app.train_jepa_stages("jepa-02a", weighting="change")
-    assert pretrain[pretrain.index("--weighting") + 1] == "change"
-    assert pretrain[pretrain.index("--target-mode") + 1] == "state"
 
 
 def test_far_fire_stages_use_validation_only() -> None:
@@ -226,27 +177,9 @@ def test_wind_run_matches_the_supervised_recipe_plus_features() -> None:
     assert all("2021" not in s for s in (train, rings))
 
 
-def test_probe_rerun_matches_the_jepa_probe_except_paths() -> None:
-    (rerun,) = modal_app.train_probe_stages("jepa-02b-probe-r2", encoder_run="jepa-02b-pretrain")
-    _, original = modal_app.train_jepa_stages("jepa-02b", target_mode="change")
-    assert rerun[rerun.index("--init-encoder") + 1] == "/data/runs/jepa-02b-pretrain/encoder.pt"
-    assert rerun[rerun.index("--output") + 1] == "/data/runs/jepa-02b-probe-r2"
-    strip = lambda a: [x for i, x in enumerate(a) if i not in (a.index("--output") + 1,)]
-    assert strip(rerun) == strip(original)
-
-
-def test_test_year_stage_scores_every_arm_on_2021_only() -> None:
-    rings, diagnose = modal_app.test_year_stages("test-2021-01")
-    years = rings[rings.index("--years") + 1 : rings.index("--checkpoint")]
-    assert years == ["2021"] and diagnose[diagnose.index("--years") + 1] == "2021"
-    for name, run in modal_app.TEST_ARMS.items():
-        assert f"{name}=/data/runs/{run}/best.pt" in rings
-    assert rings[rings.index("--stats") + 1].endswith("stats-2018-2019.json")  # training-year statistics
-
-
-def test_only_the_test_year_stage_touches_2021() -> None:
+def test_only_the_test_year_stage_touches_2021() -> None:  # test_v3_stages is the only one that may
     builders = [modal_app.baselines_stages("x"), modal_app.distance_stages("x"), modal_app.far_fire_stages("x"),
-                modal_app.train_wind_stages("x"), modal_app.train_jepa_stages("x"),
+                modal_app.train_wind_stages("x"), modal_app.jepa_stages("x"), modal_app.label_efficiency_stages("x"),
                 modal_app.train_supervised_stages("x", epochs=1),
                 *(modal_app.train_v2_stages("x", variant=v) for v in modal_app.V2_VARIANTS),
                 modal_app.eval_checkpoints_stages("x", {"a": "b"}),
@@ -261,10 +194,8 @@ def test_v2_runs_are_the_supervised_recipe_plus_variant_options() -> None:
     assert train == base
     assert "reference=/data/runs/unet-sup-02/best.pt" in rings and "best=/data/runs/v2-seed-1/best.pt" in rings
     assert rings[rings.index("--cells") + 1 : rings.index("--cells") + 3] == ["8", "4"]
-    far, _ = modal_app.train_v2_stages("v2-far-01", variant="far")
     history, history_rings = modal_app.train_v2_stages("v2-history-01", variant="history")
-    assert far[-6:] == ["--far-weight", "5", "--far-crop-prob", "0.5", "--far-oversample", "3"]
-    assert history[-1] == "--history-channels" and "reference" not in " ".join(history_rings)
+    assert history[-2:] == ["--extras", "history"] and "reference" not in " ".join(history_rings)
     with pytest.raises(ValueError):
         modal_app.train_v2_stages("x", variant="unknown")
 
@@ -336,3 +267,12 @@ def test_eval_checkpoints_can_pass_source_locations() -> None:
     (with_sources,) = modal_app.eval_checkpoints_stages("v3-firms-eval", {"s0": "v3-firms-0"}, sources=True)
     assert "--extra-root" not in plain
     assert with_sources[with_sources.index("--source-stats") + 1] == "/data/reports/source-stats-01"
+
+
+def test_v3_test_year_evaluates_v1_and_firms_seeds_on_2021_only() -> None:
+    (stage,) = modal_app.test_v3_stages("test-2021-v3")
+    assert stage[stage.index("--years") + 1 : stage.index("--checkpoint")] == ["2021"]
+    names = [stage[i + 1].split("=")[0] for i, a in enumerate(stage) if a == "--checkpoint"]
+    assert names == ["v1_seed0", "v1_seed1", "v1_seed2", "firms_seed0", "firms_seed1", "firms_seed2"]
+    assert stage[stage.index("--extra-root") + 1] == "/data/extra" and "--cells" in stage
+    assert stage[stage.index("--report") + 1] == "/data/reports/test-2021-v3/rings-2021.json"

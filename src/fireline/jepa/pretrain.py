@@ -1,6 +1,6 @@
-"""Masked JEPA pretraining (``fireline.models.masked_jepa``) on the training years, with checks on validation fires.
+"""Masked JEPA pretraining (``fireline.jepa.model``) on the training years, with checks on validation fires.
 
-    python -m fireline.train.masked_jepa --data DIR --stats STATS.json --cache-dir CACHE --output RUN_DIR [options]
+    python -m fireline.jepa.pretrain --data DIR --stats STATS.json --cache-dir CACHE --output RUN_DIR [--gate] [options]
 
 Writes ``config.json``, ``metrics.jsonl`` (per epoch: losses; every ``--eval-every`` epochs: checks), ``jepa.pt``
 and ``encoder.pt`` (context encoder, for ``train.supervised --init-encoder ... --extras obs_masked``). Refuses an
@@ -9,7 +9,8 @@ crop sampling. No checkpoint is selected on validation.
 
 Checks on full validation images (padded cells excluded), with masks drawn from a fixed seed (same masks every time):
 - collapse: effective rank and the smallest per-channel std of today's context latents (masked inputs).
-- spatial: on hidden cells, error of the prediction / error of "today as seen" (no prediction), near fire and overall.
+- spatial: on hidden cells, error of the prediction / error of "today as seen" (no prediction), near fire and overall,
+  and / error of yesterday's clean latent (persistence, the stronger baseline).
 - temporal: error of the prediction of tomorrow / error of "tomorrow = today as seen", near fire and overall.
 """
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import time
 from pathlib import Path
 
@@ -30,9 +32,17 @@ from fireline.baselines.persistence import fire_paths
 from fireline.data.cache import materialize_all
 from fireline.data.inputs import Stats
 from fireline.eval.fire_batches import FireTensors, iterate_fires
-from fireline.models.jepa import FORECAST_CHANNELS, STRIDE, channel_layer_norm, effective_rank, momentum_schedule
-from fireline.models.jepa import near_fire_cells as near_cells
-from fireline.models.masked_jepa import MaskedJEPA, apply_mask, block_mask
+from fireline.jepa.model import (
+    FORECAST_CHANNELS,
+    STRIDE,
+    MaskedJEPA,
+    apply_mask,
+    block_mask,
+    channel_layer_norm,
+    effective_rank,
+    momentum_schedule,
+)
+from fireline.jepa.model import near_fire_cells as near_cells
 from fireline.train.dataset import SpreadDataset, index_samples, worker_init
 from fireline.train.supervised import check_cache_disk, pick_device, to_device
 
@@ -96,6 +106,7 @@ def check_statistics(model: MaskedJEPA, fires, device: torch.device, amp: bool, 
             for key, mask in (("all", h), ("near", h & near)):
                 sums.add(f"spatial_{key}", sq(spatial, clean[i]), mask)
                 sums.add(f"spatial_base_{key}", sq(as_seen, clean[i]), mask)
+                sums.add(f"spatial_yesterday_{key}", sq(clean[i - 1], clean[i]), mask)
             for key, mask in (("all", valid), ("near", near)):
                 sums.add(f"temporal_{key}", sq(temporal, clean[i + 1]), mask)
                 sums.add(f"temporal_base_{key}", sq(as_seen, clean[i + 1]), mask)
@@ -111,12 +122,27 @@ def check_statistics(model: MaskedJEPA, fires, device: torch.device, amp: bool, 
         "spatial_over_baseline_near_fire": sums.ratio("spatial_near", "spatial_base_near"),
         "spatial_over_baseline_all": sums.ratio("spatial_all", "spatial_base_all"),
         "spatial_baseline_error_near_fire": sums.mean("spatial_base_near"),
+        "spatial_over_yesterday_near_fire": sums.ratio("spatial_near", "spatial_yesterday_near"),
         "temporal_over_copy_near_fire": sums.ratio("temporal_near", "temporal_base_near"),
         "temporal_over_copy_all": sums.ratio("temporal_all", "temporal_base_all"),
         "temporal_copy_error_near_fire": sums.mean("temporal_base_near"),
         "hidden_fraction": hidden_cells / max(total_cells, 1),
         "hidden_near_fire_cells": int(sums.values.get("spatial_near_n", 0)),
     }
+
+
+def gate_failures(checks: dict, min_rank: float, max_spatial: float, max_temporal: float,
+                  min_std: float = 0.01) -> list[str]:  # fmt: skip
+    """Names of the failed checks (empty list = pass)."""
+    failed = []
+    if not (checks["effective_rank"] > min_rank and checks["min_channel_std"] > min_std):
+        failed.append(f"collapse: rank {checks['effective_rank']:.1f} (> {min_rank}), "
+                      f"min std {checks['min_channel_std']:.4f} (> {min_std})")  # fmt: skip
+    if not checks["spatial_over_baseline_near_fire"] <= max_spatial:
+        failed.append(f"spatial: {checks['spatial_over_baseline_near_fire']:.3f} (<= {max_spatial})")
+    if not checks["temporal_over_copy_near_fire"] <= max_temporal:
+        failed.append(f"temporal: {checks['temporal_over_copy_near_fire']:.3f} (<= {max_temporal})")
+    return failed
 
 
 def main() -> None:
@@ -151,6 +177,11 @@ def main() -> None:
     parser.add_argument("--max-train-fires", type=int, default=0, help="Development only.")
     parser.add_argument("--max-val-fires", type=int, default=0, help="Development only.")
     parser.add_argument("--max-steps", type=int, default=0, help="Development only: stop each epoch after N steps.")
+    parser.add_argument("--gate", action="store_true",
+                        help="Exit with status 1 if the final checks fail (stops a pipeline before fine-tuning).")
+    parser.add_argument("--min-rank", type=float, default=32.0)
+    parser.add_argument("--max-spatial", type=float, default=0.9)
+    parser.add_argument("--max-temporal", type=float, default=0.9)
     args = parser.parse_args()
 
     if args.output.exists():
@@ -230,6 +261,11 @@ def main() -> None:
         with (args.output / "metrics.jsonl").open("a") as log:
             log.write(json.dumps(record) + "\n")
         print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in record.items()}), flush=True)
+    if args.gate:
+        failed = gate_failures(record["checks"], args.min_rank, args.max_spatial, args.max_temporal)
+        print(json.dumps({"gate": "fail" if failed else "pass", "failed": failed}), flush=True)
+        if failed:
+            sys.exit(1)
 
 
 if __name__ == "__main__":

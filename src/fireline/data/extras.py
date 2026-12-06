@@ -18,7 +18,7 @@ the fire masks from day 0. Values are raw (not standardised) and finite.
   unlike the WSTS 16-day composites, whose window reaches 8-15 days past d), days since the last valid daily value
   (scaled to 0..1) and a flag for no valid value in the window. Values are NDVI (-1..1); missing -> 0 plus the flag.
 - ``obs_masked``: one all-zero channel, the "observation masked" flag of masked JEPA pretraining
-  (``fireline.models.masked_jepa``). Real inputs are never masked, so it is 0 in supervised training and evaluation;
+  (``fireline.jepa.model``). Real inputs are never masked, so it is 0 in supervised training and evaluation;
   it keeps the encoder's input layout identical between pretraining and fine-tuning.
 - ``firms``, ``hrrr``: extracted external sources with their own missing-data flags (``fireline.data.sources.loader``).
 """

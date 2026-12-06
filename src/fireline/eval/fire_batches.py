@@ -36,14 +36,14 @@ class FireTensors:
 
 
 def build_fire(fire_dir: Path, stats: Stats, history: int, min_history: int = 5, multiple: int = 32,
-               wind: bool = False, history_channels: bool = False, extras: tuple[str, ...] = ()) -> FireTensors:  # fmt: skip
+               wind: bool = False, extras: tuple[str, ...] = ()) -> FireTensors:  # fmt: skip
     record = open_cached(fire_dir)
     days, height, width = record.fire_hour.shape
     pad = ((0, -height % multiple), (0, -width % multiple))
     dynamic, static = standardize(raw_dynamic(record, slice(0, days)), raw_static(record), stats)
     if wind:  # computed on the unpadded image, like the training crops
         dynamic = np.concatenate([dynamic, wind_features(dynamic, static)], axis=1)
-    extras = tuple(extras) or (("history",) if history_channels else ())
+    extras = tuple(extras)
     if extras:  # day d's channels read days 0..d only (causal extras), same values as the training crops
         dynamic = np.concatenate([dynamic, build_extras(extras, record, days)], axis=1)
     dynamic = np.pad(dynamic, ((0, 0), (0, 0), *pad), mode="reflect")
@@ -58,8 +58,8 @@ def build_fire(fire_dir: Path, stats: Stats, history: int, min_history: int = 5,
 
 class _Fires(Dataset):
     def __init__(self, fire_dirs: list[Path], stats: Stats, history: int, wind: bool = False,
-                 history_channels: bool = False, extras: tuple[str, ...] = ()) -> None:  # fmt: skip
-        self.extras = tuple(extras) or (("history",) if history_channels else ())
+                 extras: tuple[str, ...] = ()) -> None:  # fmt: skip
+        self.extras = tuple(extras)
         if wind and self.extras:
             raise ValueError("Wind features and extra channels cannot be combined.")
         self.fire_dirs, self.stats, self.history, self.wind = fire_dirs, stats, history, wind
@@ -72,10 +72,9 @@ class _Fires(Dataset):
 
 
 def iterate_fires(fire_dirs: list[Path], stats: Stats, history: int, workers: int = 4,
-                  wind: bool = False, history_channels: bool = False,
-                  extras: tuple[str, ...] = ()) -> Iterator[FireTensors]:  # fmt: skip
+                  wind: bool = False, extras: tuple[str, ...] = ()) -> Iterator[FireTensors]:  # fmt: skip
     """Yield one fire's tensors at a time (built in ``workers`` background processes)."""
-    yield from DataLoader(_Fires(fire_dirs, stats, history, wind, history_channels, extras), batch_size=None, num_workers=workers,
+    yield from DataLoader(_Fires(fire_dirs, stats, history, wind, extras), batch_size=None, num_workers=workers,
                           prefetch_factor=2 if workers else None)  # fmt: skip
 
 

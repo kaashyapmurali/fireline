@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, WeightedRandomSampler
+from torch.utils.data import DataLoader
 
 from fireline.baselines.persistence import fire_paths
 from fireline.data.cache import materialize_all
@@ -30,8 +30,8 @@ from fireline.data.sources.loader import configure as configure_sources
 from fireline.data.wind_features import WIND_FEATURES
 from fireline.eval.fire_batches import iterate_fires, predict_fire
 from fireline.eval.metrics import PixelMetrics
-from fireline.models.spread import FIRE_CHANNEL, SpreadModel, drop_feature_channels, far_mask, spread_loss
-from fireline.train.dataset import SpreadDataset, far_fire_pixels, gap_target_flags, index_samples, worker_init
+from fireline.models.spread import SpreadModel, drop_feature_channels, spread_loss
+from fireline.train.dataset import SpreadDataset, gap_target_flags, index_samples, worker_init
 
 
 def pick_device(name: str) -> torch.device:
@@ -117,11 +117,7 @@ def evaluate_fires(model: SpreadModel, fires, device: torch.device, amp: bool, b
 
 
 def extras_of(args: argparse.Namespace) -> tuple[str, ...]:
-    """Extra channel names; ``--history-channels`` is the older spelling of ``--extras history``."""
-    extras = tuple(args.extras)
-    if args.history_channels and "history" not in extras:
-        extras = ("history", *extras)
-    return extras
+    return tuple(args.extras)
 
 
 def fire_subset(paths: list[Path], fraction: float, subset_seed: int) -> list[Path]:
@@ -163,8 +159,7 @@ def build_datasets(args: argparse.Namespace) -> tuple[SpreadDataset, list[Path],
         refs = [r for r, gap in zip(refs, gaps, strict=True) if not gap]
         print(f"gap targets excluded from training: {int(gaps.sum())} samples", flush=True)
     train = SpreadDataset(refs, stats, args.history, crop=args.crop, seed=args.seed,
-                          wind=args.wind_features, extras=extras,
-                          far_crop_prob=args.far_crop_prob)  # fmt: skip
+                          wind=args.wind_features, extras=extras)  # fmt: skip
     return train, val_dirs, stats
 
 
@@ -199,15 +194,6 @@ def main() -> None:
     parser.add_argument("--max-val-fires", type=int, default=0, help="Development only.")
     parser.add_argument("--val-batch-size", type=int, default=4)
     parser.add_argument("--wind-features", action="store_true", help="Append fireline.data.wind_features per day.")
-    parser.add_argument("--history-channels", action="store_true",
-                        help="Append fireline.data.history_features per day.")  # fmt: skip
-    parser.add_argument("--far-weight", type=float, default=1.0,
-                        help="Cross-entropy weight of tomorrow's far fire pixels (> 5 px from today's fire).")  # fmt: skip
-    parser.add_argument("--far-crop-prob", type=float, default=0.0,
-                        help="Probability of choosing the crop around tomorrow's far fire, when there is any.")  # fmt: skip
-    parser.add_argument("--far-oversample", type=float, default=1.0,
-                        help="Sampling weight of training days with at least --far-min-pixels far fire pixels.")  # fmt: skip
-    parser.add_argument("--far-min-pixels", type=int, default=10)
     parser.add_argument("--extras", nargs="*", default=[], choices=sorted(EXTRAS),
                         help="Extra per-day channels (fireline.data.extras), appended in this order.")  # fmt: skip
     parser.add_argument("--extra-root", type=Path, help="Extracted sources (datasets/extra) for --extras firms/hrrr.")
@@ -219,16 +205,6 @@ def main() -> None:
                         help="Drop detection-gap target days from training and from validation (checkpoint choice).")
     parser.add_argument("--overfit-batches", type=int, default=0, help="Sanity check: train on N fixed batches.")
     parser.add_argument("--init-encoder", type=Path, help="Encoder state dict to start from (e.g. JEPA encoder.pt).")
-    parser.add_argument(
-        "--freeze-encoder",
-        action="store_true",
-        help="Train only fusion and decoder (needs --init-encoder or --random-encoder).",
-    )
-    parser.add_argument(
-        "--random-encoder",
-        action="store_true",
-        help="Control: keep the randomly initialised (seeded) encoder and freeze it.",
-    )
     args = parser.parse_args()
 
     if args.output.exists():
@@ -247,15 +223,7 @@ def main() -> None:
                    for i in range(0, len(fixed), args.batch_size)]  # fmt: skip
         train_loader: list | DataLoader = batches
     else:
-        sampler = None
-        if args.far_oversample != 1.0:  # same number of samples per epoch, drawn with replacement
-            far_days = far_fire_pixels(train.refs) >= args.far_min_pixels
-            weights = np.where(far_days, args.far_oversample, 1.0)
-            sampler = WeightedRandomSampler(weights.tolist(), num_samples=len(train), replacement=True,
-                                            generator=torch.Generator().manual_seed(args.seed))  # fmt: skip
-            print(f"far oversampling: {int(far_days.sum())} of {len(train)} training days weighted "
-                  f"{args.far_oversample}", flush=True)  # fmt: skip
-        train_loader = DataLoader(train, batch_size=args.batch_size, shuffle=sampler is None, sampler=sampler,
+        train_loader = DataLoader(train, batch_size=args.batch_size, shuffle=True,
                                   num_workers=args.workers, worker_init_fn=worker_init,
                                   pin_memory=device.type == "cuda", drop_last=True,
                                   persistent_workers=args.workers > 0)  # fmt: skip
@@ -268,14 +236,8 @@ def main() -> None:
     extra = len(WIND_FEATURES) if args.wind_features else len(extra_channels(extras_of(args)))
     model = SpreadModel(history=args.history, extra_channels=extra,
                         zero_channels=drop_feature_channels(args.drop_features))  # fmt: skip
-    if args.freeze_encoder and (args.init_encoder is None) == (not args.random_encoder):
-        raise ValueError("--freeze-encoder needs exactly one of --init-encoder and --random-encoder.")
-    if args.random_encoder and not args.freeze_encoder:
-        raise ValueError("--random-encoder is only meaningful with --freeze-encoder.")
-    if args.init_encoder is not None:
+    if args.init_encoder is not None:  # fine-tuning from a pretrained (JEPA) encoder: everything is trained
         model.encoder.load_state_dict(torch.load(args.init_encoder, map_location="cpu"))
-    if args.freeze_encoder:
-        model.encoder.requires_grad_(False)  # GroupNorm has no running statistics, so train/eval mode is irrelevant
     model = model.to(device)
     trainable = [p for p in model.parameters() if p.requires_grad]
     n_params = sum(p.numel() for p in model.parameters())
@@ -302,11 +264,7 @@ def main() -> None:
             batch = to_device(batch, device)
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp):
                 logits = model(batch["dynamic"], batch["static"])
-            weight = None
-            if args.far_weight != 1.0:
-                far = far_mask(batch["dynamic"][:, -1, FIRE_CHANNEL] > 0.5) & (batch["target"] > 0.5)
-                weight = 1.0 + (args.far_weight - 1.0) * far.float()
-            loss = spread_loss(logits.float(), batch["target"], batch["valid"], pixel_weight=weight)
+            loss = spread_loss(logits.float(), batch["target"], batch["valid"])
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)

@@ -4,7 +4,7 @@ The encoder sees one day at a time (dynamic features of that day + static featur
 strides 1, 2, 4 and 8. The stride-8 map is the latent grid a JEPA would predict. Fusion combines the ``history``
 days at every scale with a 1x1 convolution over the stacked days; the decoder upsamples with skip connections and
 receives the raw last-day fire mask at full resolution before the output layer (fire fronts are thin and sparse).
-The supervised baseline trains everything; the JEPA arm reuses the same model with a pretrained, frozen encoder.
+Training updates every part; a JEPA-pretrained encoder (fireline.jepa) can be loaded as the starting point.
 """
 
 from __future__ import annotations
@@ -119,30 +119,15 @@ class SpreadModel(nn.Module):
         return self.head(torch.cat([x, last_fire], dim=1))[:, 0]
 
 
-def far_mask(today: torch.Tensor, radius: int = 5) -> torch.Tensor:
-    """(B, H, W) boolean: pixels more than ``radius`` px (square distance) from today's fire; all pixels when an image
-    has no fire today. Matches ``fireline.analysis.far_fire.far_region`` inside the image (fire outside a crop is not
-    seen)."""
-    near = F.max_pool2d(today.float()[:, None], 2 * radius + 1, stride=1, padding=radius)[:, 0] > 0
-    return ~near
-
-
 def spread_loss(
     logits: torch.Tensor,
     target: torch.Tensor,
     valid: torch.Tensor,
     dice_weight: float = 1.0,
-    pixel_weight: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Binary cross-entropy plus soft Dice over valid pixels (Dice counters the extreme class imbalance).
-
-    ``pixel_weight`` (B, H, W) multiplies each pixel's cross-entropy (normalised by the number of valid pixels, so
-    weights above 1 add to the loss rather than redistribute it); the Dice term is unweighted.
-    """
+    """Binary cross-entropy plus soft Dice over valid pixels (Dice counters the extreme class imbalance)."""
     valid = valid.float()
     bce = F.binary_cross_entropy_with_logits(logits, target, reduction="none") * valid
-    if pixel_weight is not None:
-        bce = bce * pixel_weight
     bce = bce.sum() / valid.sum().clamp(min=1)
     prob = torch.sigmoid(logits) * valid
     dice = 1 - (2 * (prob * target).sum() + 1) / (prob.sum() + (target * valid).sum() + 1)
