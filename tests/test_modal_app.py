@@ -102,6 +102,8 @@ def test_supervised_training_stage() -> None:
 def test_gpu_runs_keep_their_declared_resources() -> None:
     gpu = modal_app.plan_resources(modal_app.run_gpu, cpu_cores=2, memory_mib=4096)
     assert gpu == {"gpu": ["L4", "A10"], "cpu_cores": 4, "memory_mib": 16384}
+    wide = modal_app.plan_resources(modal_app.run_gpu_wide, cpu_cores=2, memory_mib=4096)
+    assert wide == {"gpu": ["L4", "A10"], "cpu_cores": 8, "memory_mib": 32768}
     cpu = modal_app.plan_resources(None, cpu_cores=4, memory_mib=12288)
     assert cpu == {"gpu": None, "cpu_cores": 4, "memory_mib": 12288}
 
@@ -146,6 +148,48 @@ def test_jepa_stages_pretrain_then_probe_with_frozen_encoder() -> None:
     supervised = modal_app.train_supervised_stages("x", epochs=30, val_every=2)[0]
     for flag in ("--batch-size", "--epochs", "--val-every", "--seed", "--stats"):  # same recipe as unet-sup-02
         assert probe[probe.index(flag) + 1] == supervised[supervised.index(flag) + 1]
+
+
+def test_masked_jepa_pretrains_gates_then_fine_tunes_everything() -> None:
+    pretrain, gate, finetune, rings = modal_app.masked_jepa_stages("mjepa-01")
+    assert pretrain[3] == "fireline.train.masked_jepa" and gate[3] == "fireline.train.check_gate"
+    assert gate[gate.index("--metrics") + 1] == "/data/runs/mjepa-01-pretrain/metrics.jsonl"
+    assert finetune[finetune.index("--init-encoder") + 1] == "/data/runs/mjepa-01-pretrain/encoder.pt"
+    assert "--freeze-encoder" not in finetune and finetune[finetune.index("--extras") + 1] == "obs_masked"
+    reference = modal_app.train_supervised_stages("x", epochs=30, val_every=2)[0]
+    for flag in ("--batch-size", "--epochs", "--val-every", "--seed", "--stats", "--workers"):  # unet-sup-02 recipe
+        assert finetune[finetune.index(flag) + 1] == reference[reference.index(flag) + 1]
+    assert "--exclude-gap-targets" not in finetune and "2021" not in rings
+    assert rings[rings.index("--checkpoint") + 1] == "best=/data/runs/mjepa-01-finetune/best.pt"
+
+
+def test_jepa_baselines_stage_reads_the_pretrained_model_and_skips_the_test_year() -> None:
+    (stage,) = modal_app.jepa_baselines_stages("mjepa-baselines-01")
+    assert stage[3] == "fireline.eval.jepa_baselines" and "2021" not in stage
+    assert stage[stage.index("--checkpoint") + 1] == "/data/runs/mjepa-01-pretrain/jepa.pt"
+    assert stage[stage.index("--report") + 1] == "/data/reports/mjepa-baselines-01/baselines-2020.json"
+
+
+def test_label_efficiency_arms_differ_only_in_the_encoder_start() -> None:
+    sup, jepa, rings = modal_app.label_efficiency_stages("labeff-01")
+    assert jepa[jepa.index("--init-encoder") + 1] == "/data/runs/mjepa-01-pretrain/encoder.pt"
+    assert "--init-encoder" not in sup and "--freeze-encoder" not in jepa
+    strip = lambda s: [a for a in s if a not in ("/data/runs/labeff-01-sup", "/data/runs/labeff-01-jepa")]
+    i = jepa.index("--init-encoder")
+    assert strip(sup) == strip(jepa[:i] + jepa[i + 2 :])  # identical otherwise (subset, seed, recipe, extras)
+    assert sup[sup.index("--train-fraction") + 1] == "0.1" and sup[sup.index("--extras") + 1] == "obs_masked"
+    names = [rings[i + 1].split("=")[0] for i, a in enumerate(rings) if a == "--checkpoint"]
+    assert names == ["sup_best", "sup_last", "jepa_best", "jepa_last"] and "2021" not in rings
+
+
+def test_check_gate_rules() -> None:
+    from fireline.train.check_gate import evaluate
+
+    good = {"effective_rank": 100.0, "min_channel_std": 0.2, "spatial_over_baseline_near_fire": 0.7,
+            "temporal_over_copy_near_fire": 0.66}  # fmt: skip
+    assert evaluate(good, 32, 0.9, 0.9) == []
+    assert len(evaluate({**good, "effective_rank": 10.0, "spatial_over_baseline_near_fire": 0.95}, 32, 0.9, 0.9)) == 2
+    assert evaluate({**good, "temporal_over_copy_near_fire": float("nan")}, 32, 0.9, 0.9)  # NaN fails
 
 
 def test_random_frozen_encoder_control_matches_the_probe_recipe() -> None:
@@ -261,6 +305,23 @@ def test_source_variants_pass_source_locations_to_training_and_evaluation() -> N
     stats = modal_app.source_stats_stages("source-stats-01", ("firms", "hrrr"))
     assert [s[s.index("--source") + 1] for s in stats] == ["firms", "hrrr"]
     assert all(s[s.index("--years") + 1 : s.index("--out")] == ["2018", "2019"] for s in stats)
+
+
+def test_all_variant_adds_every_v3_input_and_keeps_the_composites() -> None:
+    train, rings = modal_app.train_v2_stages("v3-all-0", variant="all")
+    extras = train[train.index("--extras") + 1 : train.index("--extra-root")]
+    assert extras == ["missing", "history", "firms", "hrrr", "gridmet"]
+    assert "--exclude-gap-targets" in train and "--drop-features" not in train  # composite NDVI/EVI2 kept, as in v1
+    for stage in (train, rings):
+        assert stage[stage.index("--extra-root") + 1] == "/data/extra"
+    wide_train, wide_rings = modal_app.train_v2_stages("v3-all-0", variant="all", workers=8)
+    assert wide_train[wide_train.index("--workers") + 1] == "8" and wide_train[wide_train.index("--cache-workers") + 1] == "8"
+    # whole-fire evaluation stays at 4 workers (v3-all-0 ran out of memory validating with 8)
+    assert wide_train[wide_train.index("--val-workers") + 1] == "4" and wide_rings == rings
+    assert "--val-workers" not in train
+    i = wide_train.index("--val-workers")
+    rest = wide_train[:i] + wide_train[i + 2 :]
+    assert [a for a in rest if a not in ("4", "8")] == [a for a in train if a not in ("4", "8")]
 
 
 def test_extraction_fire_subsets_and_gridmet() -> None:

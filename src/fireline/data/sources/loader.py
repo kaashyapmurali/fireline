@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -112,15 +113,30 @@ def _cached(source: str, record: FireRecord) -> tuple[np.ndarray, np.ndarray]:
     return np.load(values_path, mmap_mode="r"), np.load(coverage_path)
 
 
-def build_source(source: str, record: FireRecord, stop: int, window: tuple[slice, slice]) -> np.ndarray:
-    """(stop, channels + flags, h, w) float32 for days 0 .. stop - 1 inside ``window``."""
+def warm_cache(sources: tuple[str, ...] | list[str], fire_dirs: list[Path], workers: int = 4) -> int:
+    """Unpack every fire's source files into the local cache before training, so data-loader workers only read
+    memory-mapped arrays (no decompression from the volume during the first epoch). Returns the number of files."""
+    jobs = [(source, fire) for source in sources if source in SOURCES for fire in fire_dirs]
+    with ProcessPoolExecutor(max_workers=max(workers, 1)) as pool:  # decompression is CPU-bound: processes
+        list(pool.map(_warm_one, jobs, chunksize=4))
+    return len(jobs)
+
+
+def _warm_one(job: tuple[str, Path]) -> None:
+    from fireline.data.cache import open_cached
+
+    _cached(job[0], open_cached(job[1]))
+
+
+def build_source(source: str, record: FireRecord, start: int, stop: int, window: tuple[slice, slice]) -> np.ndarray:
+    """(stop - start, channels + flags, h, w) float32 for days start .. stop - 1 inside ``window`` (per-day values)."""
     values, coverage = _cached(source, record)
-    raw = np.asarray(values[:stop][..., window[0], window[1]], dtype=np.float32)
+    raw = np.asarray(values[start:stop][..., window[0], window[1]], dtype=np.float32)
     nan = np.isnan(raw)
     mean, std = load_stats(source)
     scaled = np.nan_to_num((raw - mean[None, :, None, None]) / std[None, :, None, None], nan=0.0)
     if source == "firms":
-        flags = np.broadcast_to((coverage[:stop] == 0)[:, None, None, None], (stop, 1, *raw.shape[-2:]))
+        flags = np.broadcast_to((coverage[start:stop] == 0)[:, None, None, None], (stop - start, 1, *raw.shape[-2:]))
     elif source == "gridmet":
         flags = nan.any(1, keepdims=True)
     else:

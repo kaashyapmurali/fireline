@@ -27,17 +27,17 @@ def _write_source(root: Path, source: str, record, values: np.ndarray, coverage:
     return path
 
 
-def _setup(tmp_path: Path, monkeypatch, source: str = "firms"):
+def _setup(tmp_path: Path, monkeypatch, source: str = "firms", days: int = 9):
     for key in (loader.ENV_ROOT, loader.ENV_STATS, loader.ENV_CACHE):
         monkeypatch.delenv(key, raising=False)
     loader._STATS.clear()
-    fire = _cached_fire(tmp_path, days=9, h=40, w=36)
+    fire = _cached_fire(tmp_path, days=days, h=40, w=36)
     record = open_cached(fire)
     rng = np.random.default_rng(0)
     n = len(SOURCES[source]["channels"])
-    values = rng.normal(2.0, 3.0, size=(9, n, 40, 36)).astype(np.float32)
+    values = rng.normal(2.0, 3.0, size=(days, n, 40, 36)).astype(np.float32)
     values[1, 0, :5, :5] = np.nan  # one pixel block missing in channel 0 on day 1
-    coverage = np.ones(9, dtype=np.float32)
+    coverage = np.ones(days, dtype=np.float32)
     coverage[0] = 0.0
     values[0] = np.nan  # a day without archive coverage
     _write_source(tmp_path / "extra", source, record, values, coverage)
@@ -81,6 +81,30 @@ def test_sources_train_and_eval_paths_match(tmp_path: Path, monkeypatch) -> None
     assert tensors.dynamic.shape[1] == len(DYNAMIC_FEATURES) + len(extra_channels(extras))
     for i, ref in enumerate(refs):
         torch.testing.assert_close(dataset[i]["dynamic"], tensors.dynamic[ref.t - 4 : ref.t + 1], rtol=1e-6, atol=1e-6)
+
+
+def test_input_day_extras_equal_the_full_history_slice(tmp_path: Path, monkeypatch) -> None:
+    """Training crops build extras for the input days only (start > 0); every extra is causal, so the values must
+    equal the rows start..stop-1 of the full computation from day 0, including the 16-day vegetation lookback."""
+    _, record, _ = _setup(tmp_path, monkeypatch, days=30)
+    names = ("missing", "history", "vegetation", "firms")
+    window = (slice(3, 31), slice(2, 29))
+    for stop in (5, 12, 17, 20, 30):
+        full = build_extras(names, record, stop, window)
+        for start in (0, 1, stop - 5, stop - 1):
+            np.testing.assert_array_equal(build_extras(names, record, stop, window, start=start), full[start:])
+    with pytest.raises(ValueError):
+        build_extras(names, record, 5, window, start=6)
+
+
+def test_warm_cache_unpacks_source_files_once(tmp_path: Path, monkeypatch) -> None:
+    fire, record, _ = _setup(tmp_path, monkeypatch)
+    assert loader.warm_cache(("missing", "firms"), [fire], workers=2) == 1  # only sources, not derived extras
+    cached = tmp_path / "unpacked" / "firms" / str(record.year) / f"{record.fire_id}.npy"
+    assert cached.exists()
+    before = cached.stat().st_mtime_ns
+    out = build_extras(("firms",), record, 9)  # reads the cache, does not unpack again
+    assert cached.stat().st_mtime_ns == before and np.isfinite(out).all()
 
 
 def test_loader_rejects_mismatches(tmp_path: Path, monkeypatch) -> None:

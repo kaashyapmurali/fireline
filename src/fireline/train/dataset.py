@@ -75,8 +75,8 @@ class SpreadDataset(Dataset):
         any, instead of around all of tomorrow's fire.
         """
         extras = tuple(extras) or (("history",) if history_channels else ())
-        if extras and (wind or next_day):
-            raise ValueError("Extra channels cannot be combined with wind or next_day.")
+        if extras and wind:
+            raise ValueError("Extra channels cannot be combined with wind features.")
         self.refs, self.stats, self.history, self.crop, self.next_day = refs, stats, history, crop, next_day
         self.wind = wind  # append fireline.data.wind_features after cropping/augmentation
         self.extras, self.far_crop_prob = extras, far_crop_prob
@@ -101,9 +101,9 @@ class SpreadDataset(Dataset):
         days = slice(ref.t - self.history + 1, ref.t + 1 + int(self.next_day))
         target = (np.asarray(record.fire_hour[ref.t + 1][window]) != NO_FIRE).astype(np.uint8)
         dynamic = raw_dynamic(record, days, window)
-        if self.extras:  # days 0..t of the fire, last `history` kept; appended after the standard channels
-            dynamic = np.concatenate([dynamic, build_extras(self.extras, record, ref.t + 1, window)[-self.history :]],
-                                     axis=1)  # fmt: skip
+        if self.extras:  # the input days only (causal extras; same values as full-fire evaluation), after the standard channels
+            extras = build_extras(self.extras, record, days.stop, window, start=days.start)  # incl. t + 1 if next_day
+            dynamic = np.concatenate([dynamic, extras], axis=1)
         return Sample(dynamic, raw_static(record, window), target)
 
     def crop_window(self, index: int) -> Window:

@@ -25,6 +25,7 @@ from fireline.data.cache import materialize_all
 from fireline.data.extras import EXTRAS, extra_channels
 from fireline.data.gaps import daily_counts, gap_targets
 from fireline.data.inputs import Stats
+from fireline.data.sources.loader import SOURCES, warm_cache
 from fireline.data.sources.loader import configure as configure_sources
 from fireline.data.wind_features import WIND_FEATURES
 from fireline.eval.fire_batches import iterate_fires, predict_fire
@@ -123,11 +124,27 @@ def extras_of(args: argparse.Namespace) -> tuple[str, ...]:
     return extras
 
 
+def fire_subset(paths: list[Path], fraction: float, subset_seed: int) -> list[Path]:
+    """A fixed random subset of the training fires (label-efficiency runs): ``round(fraction * n)`` fires (at least 1),
+    chosen with ``subset_seed`` only, so every arm and every training seed sees the same fires; order preserved."""
+    if not 0 < fraction <= 1:
+        raise ValueError(f"fraction must be in (0, 1], got {fraction}")
+    if fraction == 1:
+        return list(paths)
+    k = max(1, round(fraction * len(paths)))
+    chosen = set(np.random.default_rng(subset_seed).choice(len(paths), size=k, replace=False).tolist())
+    return [p for i, p in enumerate(paths) if i in chosen]
+
+
 def build_datasets(args: argparse.Namespace) -> tuple[SpreadDataset, list[Path], Stats]:
     stats = Stats.from_json(args.stats)
     if set(stats.years) != set(args.train_years):
         raise ValueError(f"Statistics are from {stats.years}, training years are {args.train_years}.")
     train_npz = fire_paths(args.data, args.train_years)[: args.max_train_fires or None]
+    train_npz = fire_subset(train_npz, args.train_fraction, args.subset_seed)
+    if args.train_fraction < 1:
+        print(f"label-efficiency subset: {len(train_npz)} training fires (fraction {args.train_fraction}, "
+              f"subset seed {args.subset_seed}): {[p.stem for p in train_npz]}", flush=True)  # fmt: skip
     val_npz = fire_paths(args.data, args.val_years)[: args.max_val_fires or None]
     check_cache_disk(train_npz + val_npz, args.cache_dir)
     start = time.perf_counter()
@@ -135,13 +152,18 @@ def build_datasets(args: argparse.Namespace) -> tuple[SpreadDataset, list[Path],
     val_dirs = materialize_all(val_npz, args.cache_dir, workers=args.cache_workers)
     print(f"cache ready: {len(train_dirs)} train / {len(val_dirs)} val fires in {time.perf_counter() - start:.1f}s",
           flush=True)  # fmt: skip
+    extras = extras_of(args)
+    if any(name in SOURCES for name in extras):
+        start = time.perf_counter()
+        files = warm_cache(extras, train_dirs + val_dirs, workers=args.cache_workers)
+        print(f"source cache ready: {files} files in {time.perf_counter() - start:.1f}s", flush=True)
     refs = index_samples(train_dirs, args.history)
     if args.exclude_gap_targets:
         gaps = gap_target_flags(refs)
         refs = [r for r, gap in zip(refs, gaps, strict=True) if not gap]
         print(f"gap targets excluded from training: {int(gaps.sum())} samples", flush=True)
     train = SpreadDataset(refs, stats, args.history, crop=args.crop, seed=args.seed,
-                          wind=args.wind_features, extras=extras_of(args),
+                          wind=args.wind_features, extras=extras,
                           far_crop_prob=args.far_crop_prob)  # fmt: skip
     return train, val_dirs, stats
 
@@ -162,12 +184,18 @@ def main() -> None:
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--warmup-epochs", type=float, default=1.0)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--val-workers", type=int, default=None,
+                        help="Workers building whole validation fires (default: --workers). Each holds up to 2 fires "
+                             "with every channel in memory, so many-channel runs need fewer.")  # fmt: skip
     parser.add_argument("--cache-workers", type=int, default=4)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--amp", action="store_true", help="bfloat16 autocast (CUDA).")
     parser.add_argument("--val-every", type=int, default=1)
     parser.add_argument("--max-train-fires", type=int, default=0, help="Development only.")
+    parser.add_argument("--train-fraction", type=float, default=1.0,
+                        help="Label efficiency: train on a fixed random fraction of the training fires.")
+    parser.add_argument("--subset-seed", type=int, default=0, help="Seed of the --train-fraction fire subset.")
     parser.add_argument("--max-val-fires", type=int, default=0, help="Development only.")
     parser.add_argument("--val-batch-size", type=int, default=4)
     parser.add_argument("--wind-features", action="store_true", help="Append fireline.data.wind_features per day.")
@@ -233,7 +261,8 @@ def main() -> None:
                                   persistent_workers=args.workers > 0)  # fmt: skip
 
     def val_fires():  # features built once per fire in background workers
-        return iterate_fires(val_dirs, stats, args.history, args.workers, wind=args.wind_features,
+        workers = args.workers if args.val_workers is None else args.val_workers
+        return iterate_fires(val_dirs, stats, args.history, workers, wind=args.wind_features,
                              extras=extras_of(args))  # fmt: skip
 
     extra = len(WIND_FEATURES) if args.wind_features else len(extra_channels(extras_of(args)))

@@ -52,6 +52,9 @@ RESERVED = ("jobs", "smoke", "processed", "reports", "runs")
 STATS = DATA / "reports" / "baselines-01" / "stats-2018-2019.json"
 GPU: list[str] = ["L4", "A10"]  # fallback order: Modal uses the first type with free capacity
 GPU_CPU_CORES, GPU_MEMORY_MIB = 4, 16384  # 16 GiB (32 GiB did not speed up validation)
+# run_gpu_wide: 8 data-loader workers for runs with many extra channels (data v3 sources); 32 GiB because validation
+# builds whole fires (up to ~1.2 GB float32 at ~60 channels) in 8 workers with prefetch 2.
+GPU_WIDE_CPU_CORES, GPU_WIDE_MEMORY_MIB = 8, 32768
 # No explicit ephemeral_disk: Modal only accepts requests of 512 GiB to 3 TiB. The training script checks free disk
 # for its uncompressed fire cache (about 28 GB) before building it and fails fast if the default disk is too small.
 WSTS_YEARS = (2018, 2019, 2020, 2021)
@@ -199,6 +202,63 @@ def train_jepa_stages(run_name: str, *, pretrain_epochs: int = 30, probe_epochs:
     ]  # fmt: skip
 
 
+def masked_jepa_stages(run_name: str, *, pretrain_epochs: int = 30, finetune_epochs: int = 30, seed: int = 0,
+                       mask_ratio: tuple[float, float] = (0.25, 0.5), fire_bias: float = 0.7) -> list[list[str]]:  # fmt: skip
+    """Masked JEPA (data v1 inputs): pretraining on 2018-2019 with checks on 2020; the pre-registered check gate
+    (stops here if pretraining failed); end-to-end fine-tuning of the whole spread model from the pretrained encoder
+    with the unet-sup-02 recipe (nothing frozen); AP by ring and far-fire cells on validation 2020."""
+    validate_name(run_name)
+    common = ["--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS), "--cache-dir", "/tmp/fireline-cache",
+              "--batch-size", "32", "--workers", "4", "--cache-workers", "4", "--seed", str(seed), "--amp", "--device", "cuda"]  # fmt: skip
+    pretrain, finetune = DATA / "runs" / f"{run_name}-pretrain", DATA / "runs" / f"{run_name}-finetune"
+    return [
+        module("train.masked_jepa", *common, "--output", str(pretrain), "--epochs", str(pretrain_epochs),
+               "--eval-every", "5", "--mask-ratio", *map(str, mask_ratio), "--fire-bias", str(fire_bias)),
+        module("train.check_gate", "--metrics", str(pretrain / "metrics.jsonl")),
+        module("train.supervised", *common, "--output", str(finetune), "--epochs", str(finetune_epochs),
+               "--val-every", "2", "--init-encoder", str(pretrain / "encoder.pt"), "--extras", "obs_masked"),
+        module("eval.rings", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
+               "--cache-dir", "/tmp/fireline-cache", "--years", *map(str, VALIDATION_YEARS),
+               "--checkpoint", f"best={finetune / 'best.pt'}", "--checkpoint", f"last={finetune / 'last.pt'}",
+               "--device", "cuda", "--amp", "--workers", "4", "--samples-for", "best", "--cells", "8", "4",
+               "--report", str(DATA / "reports" / run_name / "rings-2020.json")),
+    ]  # fmt: skip
+
+
+def jepa_baselines_stages(run_name: str, *, pretrain_run: str = "mjepa-01-pretrain") -> list[list[str]]:
+    """Evaluation only: a pretrained masked JEPA against stronger baselines (yesterday's latent, today's clean
+    latent, unmasked temporal) on validation 2020, with the same fixed-seed masks as its pretraining checks."""
+    return [module("eval.jepa_baselines", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
+                   "--cache-dir", "/tmp/fireline-cache", "--years", *map(str, VALIDATION_YEARS),
+                   "--checkpoint", str(DATA / "runs" / validate_name(pretrain_run) / "jepa.pt"),
+                   "--report", str(DATA / "reports" / validate_name(run_name) / "baselines-2020.json"),
+                   "--device", "cuda", "--amp", "--workers", "4")]  # fmt: skip
+
+
+def label_efficiency_stages(run_name: str, *, fraction: float = 0.1, pretrain_run: str = "mjepa-01-pretrain",
+                            subset_seed: int = 0, seed: int = 0, epochs: int = 60, val_every: int = 4) -> list[list[str]]:  # fmt: skip
+    """Label efficiency: the same fixed subset of training fires for two otherwise identical arms, supervised from
+    scratch and fine-tuned from a pretrained masked-JEPA encoder (pretrained on all training fires, no labels); then
+    both evaluated on validation 2020. Both use the obs_masked input layout, so the models are identical."""
+    validate_name(run_name)
+    common = ["--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS), "--cache-dir", "/tmp/fireline-cache",
+              "--batch-size", "32", "--workers", "4", "--cache-workers", "4", "--seed", str(seed), "--amp", "--device", "cuda",
+              "--epochs", str(epochs), "--val-every", str(val_every), "--extras", "obs_masked",
+              "--train-fraction", str(fraction), "--subset-seed", str(subset_seed)]  # fmt: skip
+    supervised, jepa = DATA / "runs" / f"{run_name}-sup", DATA / "runs" / f"{run_name}-jepa"
+    encoder = DATA / "runs" / validate_name(pretrain_run) / "encoder.pt"
+    checkpoints = [arg for name, run in (("sup", supervised), ("jepa", jepa)) for kind in ("best", "last")
+                   for arg in ("--checkpoint", f"{name}_{kind}={run / f'{kind}.pt'}")]  # fmt: skip
+    return [
+        module("train.supervised", *common, "--output", str(supervised)),
+        module("train.supervised", *common, "--output", str(jepa), "--init-encoder", str(encoder)),
+        module("eval.rings", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
+               "--cache-dir", "/tmp/fireline-cache", "--years", *map(str, VALIDATION_YEARS), *checkpoints,
+               "--device", "cuda", "--amp", "--workers", "4", "--cells", "8", "4",
+               "--report", str(DATA / "reports" / run_name / "rings-2020.json")),
+    ]  # fmt: skip
+
+
 def far_fire_stages(run_name: str, *, model_run: str = "unet-sup-02") -> list[list[str]]:
     """Far-fire diagnosis and AP by distance ring (supervised best/last and baselines) on validation 2020."""
     reports = DATA / "reports" / validate_name(run_name)
@@ -249,6 +309,8 @@ V2_VARIANTS: dict[str, list[str]] = {
     "hrrr": ["--exclude-gap-targets", "--extras", "missing", "hrrr"],
     "firms_hrrr": ["--exclude-gap-targets", "--extras", "missing", "firms", "hrrr"],
     "gridmet": ["--exclude-gap-targets", "--extras", "missing", "gridmet"],
+    # upper bound: every v3 input at once (composite NDVI/EVI2 kept, as in v1), then work backwards
+    "all": ["--exclude-gap-targets", "--extras", "missing", "history", "firms", "hrrr", "gridmet"],
     # leak-free vegetation: trailing daily NDVI instead of the WSTS composites (which reach into the future)
     "vegetation": ["--exclude-gap-targets", "--extras", "missing", "vegetation", "--drop-features", "ndvi", "evi2"],
 }
@@ -264,13 +326,17 @@ def source_args(variant: str) -> list[str]:
             "--extra-cache", "/tmp/fireline-cache/extra"]
 
 
-def train_v2_stages(run_name: str, *, variant: str, seed: int = 0, reference_run: str | None = None) -> list[list[str]]:
+def train_v2_stages(run_name: str, *, variant: str, seed: int = 0, reference_run: str | None = None,
+                    workers: int = 4) -> list[list[str]]:  # fmt: skip
     """Version 2: the unet-sup-02 recipe with a variant's options, then AP by ring and the coarse far-fire cells
     (8 and 4 px) for the run's best/last checkpoints on validation 2020. ``reference_run``: also evaluate that run's
     best checkpoint in the same job (same hardware and code), e.g. unet-sup-02 as seed 0."""
     if variant not in V2_VARIANTS:
         raise ValueError(f"variant must be one of {sorted(V2_VARIANTS)}")
-    (train,) = train_supervised_stages(run_name, epochs=30, val_every=2, seed=seed)
+    (train,) = train_supervised_stages(run_name, epochs=30, val_every=2, seed=seed, workers=workers)
+    eval_workers = min(workers, 4)  # whole-fire evaluation holds every channel per fire; 8 workers ran out of memory
+    if workers != eval_workers:
+        train = [*train, "--val-workers", str(eval_workers)]
     run = DATA / "runs" / validate_name(run_name)
     checkpoints = ["--checkpoint", f"best={run / 'best.pt'}", "--checkpoint", f"last={run / 'last.pt'}"]
     if reference_run is not None:
@@ -278,7 +344,7 @@ def train_v2_stages(run_name: str, *, variant: str, seed: int = 0, reference_run
     rings = module(
         "eval.rings", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
         "--cache-dir", "/tmp/fireline-cache", "--years", *map(str, VALIDATION_YEARS), *checkpoints,
-        "--device", "cuda", "--amp", "--workers", "4", "--samples-for", "best", "--cells", "8", "4",
+        "--device", "cuda", "--amp", "--workers", str(eval_workers), "--samples-for", "best", "--cells", "8", "4",
         "--report", str(DATA / "reports" / run_name / "rings-2020.json"), *source_args(variant),
     )  # fmt: skip
     return [[*train, *V2_VARIANTS[variant], *source_args(variant)], rings]
@@ -443,6 +509,24 @@ def run_gpu(run_name: str, stages: list[list[str]], work_seconds: int) -> dict:
     return run_stages(run_name, stages, work_seconds, commit=data_volume.commit)
 
 
+@app.function(
+    image=gpu_image,
+    gpu=GPU,
+    cpu=(GPU_WIDE_CPU_CORES, GPU_WIDE_CPU_CORES),
+    memory=(GPU_WIDE_MEMORY_MIB, GPU_WIDE_MEMORY_MIB),
+    timeout=MAX_SECONDS + 300,
+    startup_timeout=900,
+    retries=0,
+    max_containers=2,
+    scaledown_window=2,
+    single_use_containers=True,
+    volumes={str(DATA): data_volume},
+)
+def run_gpu_wide(run_name: str, stages: list[list[str]], work_seconds: int) -> dict:
+    """Same as run_gpu with 8 CPU cores and 32 GiB (declared, not overridden per run, like run_gpu)."""
+    return run_stages(run_name, stages, work_seconds, commit=data_volume.commit)
+
+
 # ---------------------------------------------------------------- local entrypoints
 
 TIMEOUT_MARGIN = 300
@@ -476,11 +560,11 @@ def run_source_cpu(run_name: str, stages: list[list[str]], work_seconds: int) ->
 
 def plan_resources(target: modal.Function | None, cpu_cores: int, memory_mib: int) -> dict:
     """Resources a run will get: GPU runs use the decorator's fixed resources; CPU runs the requested ones."""
-    if target is run_gpu:
+    if target is run_gpu or target is run_gpu_wide:
         return {
             "gpu": GPU,
-            "cpu_cores": GPU_CPU_CORES,
-            "memory_mib": GPU_MEMORY_MIB,
+            "cpu_cores": GPU_WIDE_CPU_CORES if target is run_gpu_wide else GPU_CPU_CORES,
+            "memory_mib": GPU_WIDE_MEMORY_MIB if target is run_gpu_wide else GPU_MEMORY_MIB,
         }
     if not (1 <= cpu_cores <= 8 and 1024 <= memory_mib <= 32768):
         raise ValueError("cpu_cores must be 1..8 and memory_mib 1024..32768.")
@@ -513,8 +597,8 @@ def submit(
     if record.exists():
         raise FileExistsError(f"{record} exists; this run was already submitted.")
     record.parent.mkdir(parents=True, exist_ok=True)
-    if target is run_gpu:  # GPU resources stay as declared; only the timeout is set per run
-        function = run_gpu.with_options(timeout=timeout)
+    if target is run_gpu or target is run_gpu_wide:  # GPU resources stay as declared; only the timeout is per run
+        function = target.with_options(timeout=timeout)
     else:
         cores, memory = resources["cpu_cores"], resources["memory_mib"]
         function = (target or run_cpu).with_options(timeout=timeout, cpu=(cores, cores), memory=(memory, memory))
@@ -559,6 +643,25 @@ def train_supervised(run_name: str, epochs: int, batch_size: int = 32, seed: int
 @app.local_entrypoint()
 def distance(run_name: str, work_seconds: int = 900, confirm_run: bool = False) -> None:
     submit(run_name, distance_stages(run_name), work_seconds, confirm_run)
+
+
+@app.local_entrypoint()
+def jepa_baselines(run_name: str, pretrain_run: str = "mjepa-01-pretrain", work_seconds: int = 1200,
+                   confirm_run: bool = False) -> None:  # fmt: skip
+    submit(run_name, jepa_baselines_stages(run_name, pretrain_run=pretrain_run), work_seconds, confirm_run,
+           target=run_gpu)  # fmt: skip
+
+
+@app.local_entrypoint()
+def label_efficiency(run_name: str, fraction: float = 0.1, pretrain_run: str = "mjepa-01-pretrain",
+                     subset_seed: int = 0, work_seconds: int = 4800, confirm_run: bool = False) -> None:  # fmt: skip
+    stages = label_efficiency_stages(run_name, fraction=fraction, pretrain_run=pretrain_run, subset_seed=subset_seed)
+    submit(run_name, stages, work_seconds, confirm_run, target=run_gpu)
+
+
+@app.local_entrypoint()
+def masked_jepa(run_name: str, seed: int = 0, work_seconds: int = 7200, confirm_run: bool = False) -> None:
+    submit(run_name, masked_jepa_stages(run_name, seed=seed), work_seconds, confirm_run, target=run_gpu)
 
 
 @app.local_entrypoint()
@@ -663,9 +766,12 @@ def extract_source(run_name: str, source: str, years: str = "2018,2019,2020,2021
 
 @app.local_entrypoint()
 def train_v2(run_name: str, variant: str, seed: int = 0, reference_run: str = "", work_seconds: int = 4500,
-             confirm_run: bool = False) -> None:  # fmt: skip
-    stages = train_v2_stages(run_name, variant=variant, seed=seed, reference_run=reference_run or None)
-    submit(run_name, stages, work_seconds, confirm_run, target=run_gpu)
+             cores: int = GPU_CPU_CORES, confirm_run: bool = False) -> None:  # fmt: skip
+    """``cores``: 4 (run_gpu) or 8 (run_gpu_wide, with 8 data-loader workers)."""
+    if cores not in (GPU_CPU_CORES, GPU_WIDE_CPU_CORES):
+        raise ValueError(f"cores must be {GPU_CPU_CORES} or {GPU_WIDE_CPU_CORES}")
+    stages = train_v2_stages(run_name, variant=variant, seed=seed, reference_run=reference_run or None, workers=cores)
+    submit(run_name, stages, work_seconds, confirm_run, target=run_gpu_wide if cores == GPU_WIDE_CPU_CORES else run_gpu)
 
 
 @app.local_entrypoint()
