@@ -1,7 +1,12 @@
 """Collect measured numbers from saved run outputs, plus cited reference facts from report/sources/model-size.json.
 
-Inputs are the downloaded run outputs under ``outputs/modal/`` (Git-ignored); see ``report/README.md``. The test-year
-section is filled from ``outputs/modal/test-2021-01/`` once that single evaluation has run.
+Inputs are the downloaded run outputs under ``outputs/modal/`` (Git-ignored); see ``report/README.md``.
+
+The report's model is the U-Net trained on the WildfireSpreadTS channels plus missing-data flags and FIRMS detections,
+gap-aware (runs ``v3-firms-0/1/2``). Headline test numbers are the mean of its three seeds (``test-2021-v3b``); figures
+that need one model (per-day scores, examples, imagery) use ``MODEL_RUN``, the seed with the median validation AP,
+re-scored with per-sample counts in ``report-model-01``. Comparisons for experiments that did not help (wind features,
+JEPA) were made with the earlier WSTS-only inputs and are reported against that model (``unet-sup-02``).
 """
 
 from __future__ import annotations
@@ -12,6 +17,11 @@ from pathlib import Path
 import numpy as np
 
 RUNS = Path("outputs/modal")
+MODEL_RUN = "v3-firms-2"  # median 2020 validation AP of the three seeds (0.5026 / 0.5006 / 0.4967), chosen before 2021
+MODEL_EVAL = RUNS / "report-model-01"  # per-sample re-scoring of MODEL_RUN on 2020 and 2021
+SEEDS_TEST = RUNS / "test-2021-v3b" / "rings-2021.json"
+SEEDS_VALIDATION = RUNS / "v3-firms-eval" / "rings-2020.json"
+SEED_KEYS = {"test": ("firms_seed0", "firms_seed1", "firms_seed2"), "validation": ("seed0", "seed1", "seed2")}
 RINGS = ("on fire today", "1-2 px", "3-5 px", "6-10 px", "11-20 px", ">20 px", "no fire today")
 GROUPS = (*RINGS, "near (<= 5 px)", "far (> 5 px or no fire today)", "all")
 
@@ -147,6 +157,10 @@ def per_sample_highlights(path: Path, model: str) -> dict:
 
 
 def jepa() -> dict:
+    """JEPA experiments (validation 2020; all on the earlier WSTS-only inputs). ``variants``: the three pretraining
+    variants with frozen-encoder probes and their gates; ``random_encoder`` / ``supervised``: the probe control and the
+    same U-Net trained end to end (``unet-sup-02``). ``rows``: the later masked-JEPA summary (frozen, fine-tuned, 10% of
+    the labelled fires), each against the same model without pretraining."""
     variants = {
         "jepa_01": ("jepa-01/pretrain/metrics.jsonl", "jepa-01/probe/metrics.jsonl",
                     "Predict tomorrow's latent (absolute loss)"),
@@ -157,11 +171,11 @@ def jepa() -> dict:
     }  # fmt: skip
     out: dict = {"thresholds": {"rank_min_fraction": 0.25, "prediction_over_copy_max": 0.9, "probe_ap_min": 0.43,
                                 "noise_ap": 0.03}, "variants": {}}  # fmt: skip
-    for name, (pretrain, probe, label) in variants.items():
+    for name, (pretrain, probe_path, label) in variants.items():
         gates = [{"epoch": r["epoch"], **{k: r["gates"][k] for k in ("effective_rank", "latent_dim",
                   "prediction_over_copy_near_fire", "copy_error_near_fire", "prediction_error_near_fire")}}
                  for r in _jsonl(RUNS / pretrain) if "gates" in r]  # fmt: skip
-        curve = _curve(RUNS / probe)
+        curve = _curve(RUNS / probe_path)
         out["variants"][name] = {"label": label, "gates": gates, "probe_curve": curve, "probe": _best_last(curve)}
     for name, path in {
         "random_encoder": "probe-random-03/metrics.jsonl",
@@ -169,6 +183,25 @@ def jepa() -> dict:
     }.items():
         curve = _curve(RUNS / path)
         out[name] = {"probe_curve": curve, "probe": _best_last(curve)}
+    out["probe_trainable_parameters"] = _json(RUNS / "jepa-02b-probe-r2" / "config.json").get("trainable_parameters")
+    finetune = _json(RUNS / "mjepa-01" / "rings-2020.json")["results_no_gaps"]["best"]["all"]["ap"]
+    seeds = _json(RUNS / "v3-eval-seeds" / "rings-2020.json")["results_no_gaps"]
+    scratch = float(np.mean([seeds[k]["all"]["ap"] for k in ("seed0", "seed1", "seed2")]))
+    labels = _json(RUNS / "labeff-01" / "rings-2020.json")["results_no_gaps"]
+    out["rows"] = [
+        {"setting": "Encoder frozen, only the decoder trained", "jepa": out["variants"]["jepa_02b"]["probe"]["best"],
+         "reference": out["random_encoder"]["probe"]["best"], "reference_label": "random frozen encoder"},
+        {"setting": "Whole model fine-tuned, all labels", "jepa": finetune, "reference": scratch,
+         "reference_label": "trained from scratch (3 seeds)"},
+        {"setting": "Whole model fine-tuned, 10% of the labelled fires", "jepa": labels["jepa_best"]["all"]["ap"],
+         "reference": labels["sup_best"]["all"]["ap"], "reference_label": "trained from scratch, same 10%"},
+    ]  # fmt: skip
+    out["bar"], out["year"] = 0.03, 2020
+    masked = [r["checks"] for r in _jsonl(RUNS / "mjepa-01" / "pretrain-metrics.jsonl") if "checks" in r][-1]
+    baselines = _json(RUNS / "mjepa-baselines-01" / "baselines-2020.json")
+    out["masked"] = {"effective_rank": masked["effective_rank"], "latent_dim": masked["latent_dim"],
+                     "spatial_over_yesterday_fire": baselines["spatial_fire"]["over_yesterday"],
+                     "temporal_over_copy_near_fire": baselines["temporal_unmasked_near"]["over_copy"]}  # fmt: skip
     return out
 
 
@@ -200,30 +233,31 @@ def model_context() -> dict:
     comparison = context["attention_comparison"]
     gains = np.array(comparison["five_day_utae_res18_ap"]) - np.array(comparison["five_day_stacked_res18_ap"])
     comparison["gain_min"], comparison["gain_max"] = float(gains.min()), float(gains.max())
-    first = _json(RUNS / "v2-seed-1/rings-2020.json")
-    second = _json(RUNS / "v2-seed-2/rings-2020.json")
-    aps = [first["results"]["reference"]["all"]["ap"], first["results"]["best"]["all"]["ap"],
-           second["results"]["best"]["all"]["ap"]]
+    results = _json(SEEDS_VALIDATION)["results"]
+    aps = [results[k]["all"]["ap"] for k in SEED_KEYS["validation"]]
     context["seed_check"] = {"year": 2020, "n": len(aps), "aps": aps, "mean_ap": float(np.mean(aps)),
-                             "sd_ap": float(np.std(aps, ddof=1)), "sources": ["v2-seed-1/rings-2020.json",
-                             "v2-seed-2/rings-2020.json"], "note": "Three supervised baseline seeds, not JEPA seed noise."}
+                             "sd_ap": float(np.std(aps, ddof=1)), "sources": [str(SEEDS_VALIDATION.relative_to(RUNS))],
+                             "note": "The report model's three training seeds."}  # fmt: skip
     return context
 
 
 def model() -> dict:
     """Architecture facts for the report, from the run config and the model code."""
+    from fireline.data.extras import extra_channels
     from fireline.data.inputs import DYNAMIC_FEATURES, STATIC_FEATURES
     from fireline.models.spread import SpreadModel
 
-    config = _json(RUNS / "unet-sup-02" / "config.json")
-    net = SpreadModel(history=config["history"])
+    config = _json(RUNS / MODEL_RUN / "config.json")
+    extras = list(config.get("extras") or [])
+    net = SpreadModel(history=config["history"], extra_channels=len(extra_channels(extras)))
     count = lambda m: sum(p.numel() for p in m.parameters())
-    probe = _json(RUNS / "jepa-02b-probe-r2" / "config.json")
     return {
+        "run": MODEL_RUN,
         "parameters": config["parameters"],
         "encoder_parameters": count(net.encoder),
         "context": model_context(),
-        "probe_trainable_parameters": probe.get("trainable_parameters"),
+        "extra_features": extra_channels(extras),
+        "gap_aware": bool(config.get("exclude_gap_targets")),
         "widths": list(net.encoder.widths),
         "history_days": config["history"],
         "train_crop_px": config["crop"],
@@ -254,24 +288,36 @@ def baselines_validation() -> dict:
     return {name: _metrics_row(report[name]) for name in ("persistence", "neighbourhood")}
 
 
-TEST_ARMS = {"supervised": "supervised", "wind": "wind", "jepa_b": "jepa_b", "jepa_01": "jepa_01",
-             "random_encoder": "random_encoder"}  # fmt: skip
+def seeds(path: Path, keys: tuple[str, ...]) -> dict:
+    """Mean and sd over the model's seeds (all days and gap-free), overall and far-fire cells."""
+    report = _json(path)
+    out = {"n": len(keys), "runs": ["v3-firms-0", "v3-firms-1", "v3-firms-2"]}
+    for res in ("results", "results_no_gaps"):
+        for metric in ("ap", "f1", "flagged_over_observed", "brier"):
+            values = [report[res][k]["all"][metric] for k in keys]
+            out.setdefault(res, {})[metric] = {"mean": float(np.mean(values)), "sd": float(np.std(values, ddof=1)),
+                                               "values": values}  # fmt: skip
+    cells = [report["cells_no_gaps"]["8 px"][k] for k in keys]
+    cells = [c["ap"] if isinstance(c, dict) else c for c in cells]
+    out["cell_3km_no_gaps"] = {"mean": float(np.mean(cells)), "sd": float(np.std(cells, ddof=1)), "values": cells}
+    return out
 
 
 def collect(require_test: bool = True) -> dict:
-    test_dir = RUNS / "test-2021-01"
-    has_test = (test_dir / "rings-2021.json").exists()
+    test_dir = RUNS / "test-2021-01"  # data-only far-fire attribution of 2021, and the earlier-input comparisons
+    has_test = (MODEL_EVAL / "rings-2021.json").exists() and SEEDS_TEST.exists()
     if require_test and not has_test:
-        raise FileNotFoundError(f"{test_dir}/rings-2021.json missing; run the test-year evaluation first.")
+        raise FileNotFoundError("2021 results missing (report-model-01, test-2021-v3b); run the evaluations first.")
     site = {
         "dataset": dataset(),
         "validation": {
             "baselines": baselines_validation(),
-            "supervised_curve": _curve(RUNS / "unet-sup-02" / "metrics.jsonl"),
-            "rings": rings(RUNS / "far-fire-01" / "rings-2020.json", {"supervised": "best"}),
+            "supervised_curve": _curve(RUNS / MODEL_RUN / "metrics.jsonl"),
+            "rings": rings(MODEL_EVAL / "rings-2020.json", {"supervised": "model"}),
+            "seeds": seeds(SEEDS_VALIDATION, SEED_KEYS["validation"]),
             "far_fire": far_fire(RUNS / "far-fire-01" / "far-fire-2020.json"),
-            "far_concentration": per_sample_highlights(RUNS / "far-fire-01" / "rings-2020.json", "best"),
-            "concentration": concentration(RUNS / "far-fire-01" / "rings-2020.json"),
+            "far_concentration": per_sample_highlights(MODEL_EVAL / "rings-2020.json", "model"),
+            "concentration": concentration(MODEL_EVAL / "rings-2020.json"),
         },
         "model": model(),
         "jepa": jepa(),
@@ -282,10 +328,13 @@ def collect(require_test: bool = True) -> dict:
     if has_test:
         site["test"] = {
             "year": 2021,
-            "rings": rings(test_dir / "rings-2021.json", TEST_ARMS),
+            "rings": rings(MODEL_EVAL / "rings-2021.json", {"supervised": "model"}),
+            "seeds": seeds(SEEDS_TEST, SEED_KEYS["test"]),
+            "earlier_inputs": rings(test_dir / "rings-2021.json", {"supervised": "supervised", "wind": "wind",
+                                    "jepa_b": "jepa_b", "jepa_01": "jepa_01", "random_encoder": "random_encoder"}),
             "far_fire": far_fire(test_dir / "far-fire-2021.json"),
-            "far_concentration": per_sample_highlights(test_dir / "rings-2021.json", "supervised"),
-            "per_day": per_day(test_dir / "rings-2021.json"),
-            "concentration": concentration(test_dir / "rings-2021.json"),
+            "far_concentration": per_sample_highlights(MODEL_EVAL / "rings-2021.json", "model"),
+            "per_day": per_day(MODEL_EVAL / "rings-2021.json"),
+            "concentration": concentration(MODEL_EVAL / "rings-2021.json"),
         }
     return site

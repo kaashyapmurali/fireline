@@ -16,13 +16,11 @@ spec.loader.exec_module(metrics)
 
 def test_model_context_keeps_paper_versions_and_derives_seed_noise(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(metrics, "RUNS", tmp_path)
-    for run, results in (
-        ("v2-seed-1", {"reference": {"all": {"ap": 0.4}}, "best": {"all": {"ap": 0.5}}}),
-        ("v2-seed-2", {"best": {"all": {"ap": 0.6}}}),
-    ):
-        folder = tmp_path / run
-        folder.mkdir()
-        (folder / "rings-2020.json").write_text(json.dumps({"results": results}))
+    seeds = tmp_path / "v3-firms-eval" / "rings-2020.json"
+    monkeypatch.setattr(metrics, "SEEDS_VALIDATION", seeds)
+    seeds.parent.mkdir()
+    results = {f"seed{i}": {"all": {"ap": ap}} for i, ap in enumerate((0.4, 0.5, 0.6))}
+    seeds.write_text(json.dumps({"results": results}))
     context = metrics.model_context()
     assert context["seed_check"]["n"] == 3 and context["seed_check"]["year"] == 2020
     assert context["seed_check"]["mean_ap"] == pytest.approx(0.5)

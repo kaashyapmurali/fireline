@@ -20,14 +20,13 @@ import torch
 from architecture import architecture_facts, capture_decode, last_fire_channel
 from gallery import GALLERY, landcover_rgb, physical_values, value_summary
 from matplotlib import colormaps
+from model_io import fire_tensors, load_model
 from PIL import Image, ImageDraw
 from wind import wind_arrows
 
-from fireline.data.cache import materialize
 from fireline.data.convert import FireRecord, load_fire
 from fireline.data.inputs import DYNAMIC_FEATURES, STATIC_FEATURES, Stats, raw_dynamic, raw_static
-from fireline.eval.fire_batches import build_fire
-from fireline.models.spread import SpreadModel, encode_days
+from fireline.models.spread import encode_days
 
 THUMB_SCALE = 2
 WINDOW = 15
@@ -172,10 +171,8 @@ def render_model(npz: Path, checkpoint: Path, stats: Stats, cache: Path, t: int,
         )
         files.append({"key": key, "label": label, "file": name, "missing": missing})
 
-    model = SpreadModel(history=5)
-    model.load_state_dict(torch.load(checkpoint, map_location="cpu")["model"])
-    model.eval()
-    fire = build_fire(materialize(npz, cache), stats, history=5)
+    model, extras = load_model(checkpoint)
+    fire = fire_tensors(npz, stats, cache, extras)
     with torch.no_grad():
         dynamic = fire.dynamic[t - 4 : t + 1][None].float()
         encoded = encode_days(model.encoder, dynamic, fire.static[None].float())

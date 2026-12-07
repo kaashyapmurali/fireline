@@ -21,14 +21,13 @@ import numpy as np
 import satellite
 import torch
 import views
+from model_io import fire_tensors, load_model
 from PIL import Image, ImageDraw, ImageFont
 from samples import MODEL_DAY_RULE, select_model_day
 
-from fireline.data.cache import materialize
 from fireline.data.convert import load_fire
 from fireline.data.inputs import Stats
-from fireline.eval.fire_batches import build_fire, predict_fire
-from fireline.models.spread import SpreadModel
+from fireline.eval.fire_batches import predict_fire
 
 MIN_DAY_FIRE = 50
 BIG_DAY = 500
@@ -96,11 +95,9 @@ def render_timeline(
 ) -> tuple[dict, dict[int, np.ndarray], np.ndarray]:
     """Timeline layers; returns the summary, the probability map per target day, and the cropped terrain shading."""
     record = load_fire(npz)
-    state = torch.load(checkpoint, map_location="cpu")
-    model = SpreadModel(history=5)
-    model.load_state_dict(state["model"])
-    model.to(device).eval()
-    fire = build_fire(materialize(npz, cache), stats, history=5)
+    model, extras = load_model(checkpoint)
+    model.to(device)
+    fire = fire_tensors(npz, stats, cache, extras)
     height, width = record.fire_hour.shape[1:]
     mask = record.fire_mask
     probs = {t: p[:height, :width] for ts, ps in predict_fire(model, fire, device, batch_size=2)

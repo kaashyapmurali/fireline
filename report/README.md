@@ -32,8 +32,10 @@ uv run --group notebook python report/scripts/build.py --draft   # validation-on
 node report/figures/render.mjs --url <website report URL>         # README figures in assets/ (local Chrome)
 ```
 
-The imagery steps also need the converted fires (`datasets/processed/wsts/`), the supervised checkpoint
-(`outputs/modal/unet-sup-02/checkpoints/best.pt`) and the training-year normalisation statistics
+The imagery steps also need the converted fires (`datasets/processed/wsts/`), the timeline fire's FIRMS file
+(`datasets/extra/firms/2021/`), the model checkpoint (`outputs/modal/v3-firms-2/checkpoints/best.pt`; inputs from its
+config, see `scripts/model_io.py`), the FIRMS statistics (`outputs/modal/source-stats-01/firms.json`) and the
+training-year normalisation statistics
 (`outputs/modal/baselines-01/stats-2018-2019.json`); they run on CPU.
 
 ## Satellite images and the cover
@@ -93,15 +95,14 @@ views (21 model channels after categorical one-hot expansion) and the two diagno
 | Section | Reads |
 | --- | --- |
 | dataset | `ingest-wsts-01/validation.json` |
-| validation results | `baselines-01/persistence-2020.json`, `unet-sup-02/{config.json,metrics.jsonl}`, `far-fire-01/{rings,far-fire}-2020.json` |
-| JEPA | `jepa-01`, `jepa-02a`, `jepa-02b` (pretraining gates), `jepa-02b-probe-r2`, `probe-random-03` (probe curves) |
+| validation results | `baselines-01/persistence-2020.json`, `v3-firms-2/{config.json,metrics.jsonl}`, `report-model-01/rings-2020.json`, `v3-firms-eval/rings-2020.json` (three seeds), `far-fire-01/far-fire-2020.json` |
+| JEPA (summary) | `jepa-02b-probe-r2`, `probe-random-03` (probe curves), `mjepa-01/rings-2020.json`, `v3-eval-seeds/rings-2020.json`, `labeff-01/rings-2020.json` |
 | leak | `leak-wsts-01/composite_leak.json` |
 | wind features | `unet-wind-01/{metrics.jsonl,rings-2020.json}` |
-| test year (2021) | `test-2021-01/{rings,far-fire}-2021.json`, the single test-year evaluation |
+| test year (2021) | `report-model-01/rings-2021.json` (the report model, per-day counts), `test-2021-v3b/rings-2021.json` (three seeds), `test-2021-01/{rings,far-fire}-2021.json` (far-fire attribution; earlier-input wind comparison) |
 
-Measured values come from the saved runs above. The additional validation-only seed check reads
-`v2-seed-1/rings-2020.json` (baseline reference and seed 1) and `v2-seed-2/rings-2020.json` (seed 2), and computes the
-sample standard deviation across three baseline seeds; it does not estimate JEPA's seed noise. Published model
+Measured values come from the saved runs above. The report model is `v3-firms-2`, the seed with the median 2020
+validation AP of three (`metrics.MODEL_RUN`); the seed check is the sample standard deviation of the three. Published model
 sizes and the attention comparison are cited reference data in `report/sources/model-size.json` (original WSTS
 Table 5 and arXiv:2502.12003v3 Table 2). `metrics.model_context` retains the two papers' differing Res18 counts and
 derives the attention gain range on **original WSTS**, not on the WSTS+ evaluation. Size tables never display AP.

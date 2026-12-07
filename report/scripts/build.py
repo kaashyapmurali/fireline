@@ -20,9 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import metrics
 
-TEST_RINGS = Path("outputs/modal/test-2021-01/rings-2021.json")
+TEST_RINGS = Path("outputs/modal/report-model-01/rings-2021.json")  # per-sample counts (fire choice by data rule)
 DATA = Path("datasets/processed/wsts")
-CHECKPOINT = Path("outputs/modal/unet-sup-02/checkpoints/best.pt")
+CHECKPOINT = Path("outputs/modal/v3-firms-2/checkpoints/best.pt")  # metrics.MODEL_RUN
 STATS = Path("outputs/modal/baselines-01/stats-2018-2019.json")
 CACHE = Path("/tmp/fireline-cache")
 
