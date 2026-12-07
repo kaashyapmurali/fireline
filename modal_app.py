@@ -706,6 +706,26 @@ def train_v2(run_name: str, variant: str, seed: int = 0, reference_run: str = ""
     submit(run_name, stages, work_seconds, confirm_run, target=run_gpu_wide if cores == GPU_WIDE_CPU_CORES else run_gpu)
 
 
+def report_model_stages(run_name: str, *, model_run: str = "v3-firms-2") -> list[list[str]]:
+    """Per-sample counts for the report's model (one seed, chosen on 2020: median validation AP of the base + FIRMS
+    seeds) on validation 2020 and test 2021, for the per-day, concentration and example figures. Re-scores a model
+    whose 2021 result is already recorded (test-2021-v3b); no selection on 2021."""
+    reports = DATA / "reports" / validate_name(run_name)
+    checkpoint = ["--checkpoint", f"model={DATA / 'runs' / validate_name(model_run) / 'best.pt'}"]
+    return [module(
+        "eval.rings", "--data", str(DATA / "processed" / "wsts"), "--stats", str(STATS),
+        "--cache-dir", "/tmp/fireline-cache", "--years", str(year), *checkpoint, "--device", "cuda", "--amp",
+        "--workers", "4", "--samples-for", "model", "--cells", "8", "4",
+        "--report", str(reports / f"rings-{year}.json"), *source_args("firms"),
+    ) for year in (*VALIDATION_YEARS, *TEST_YEARS)]  # fmt: skip
+
+
+@app.local_entrypoint()
+def report_model(run_name: str, model_run: str = "v3-firms-2", work_seconds: int = 1800,
+                 confirm_run: bool = False) -> None:  # fmt: skip
+    submit(run_name, report_model_stages(run_name, model_run=model_run), work_seconds, confirm_run, target=run_gpu)
+
+
 @app.local_entrypoint()
 def test_v3(run_name: str, work_seconds: int = 1800, confirm_run: bool = False) -> None:
     submit(run_name, test_v3_stages(run_name), work_seconds, confirm_run, target=run_gpu)

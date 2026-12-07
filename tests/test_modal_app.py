@@ -276,3 +276,11 @@ def test_v3_test_year_evaluates_v1_and_firms_seeds_on_2021_only() -> None:
     assert names == ["v1_seed0", "v1_seed1", "v1_seed2", "firms_seed0", "firms_seed1", "firms_seed2"]
     assert stage[stage.index("--extra-root") + 1] == "/data/extra" and "--cells" in stage
     assert stage[stage.index("--report") + 1] == "/data/reports/test-2021-v3/rings-2021.json"
+
+
+def test_report_model_rescoring_records_per_sample_counts_for_one_seed() -> None:
+    val, test = modal_app.report_model_stages("report-model-01")
+    for stage, year in ((val, "2020"), (test, "2021")):
+        assert stage[stage.index("--years") + 1] == year and stage[stage.index("--samples-for") + 1] == "model"
+        assert stage[stage.index("--checkpoint") + 1] == "model=/data/runs/v3-firms-2/best.pt"
+        assert stage[stage.index("--report") + 1] == f"/data/reports/report-model-01/rings-{year}.json"
