@@ -88,7 +88,7 @@ Each sample has **29 daily channels over five days** (18 from the benchmark, 7 f
 plus **21 static channels** (including 17 one-hot land-cover classes). The shared encoder reads 29 + 21 = 50 channels
 per day: days are folded into the batch, not stacked into 250 input channels. The walk-through shows all daily inputs, separate static views, daily-mean wind arrows,
 physical-value ranges, encoder features at all four scales, fused and decoder maps, and tensor shapes and parameter
-counts from the model. Its example is the Dixie Fire on **27 August 2021 → 28 August**, with inputs from 23–27 August,
+counts from the model. Its example is the Dixie Fire on **7 September 2021 → 8 September**, with inputs from 3–7 September,
 chosen by the same fixed input-coverage rule as the website report.
 
 <p align="center"><img src="assets/architecture.jpg" width="100%" alt="All daily and static inputs for one Dixie Fire sample, tensor shapes, the shared per-day encoder and residual blocks, four feature scales, temporal fusion, U-Net skip connections, decoder maps and the fire-mask prediction head."></p>

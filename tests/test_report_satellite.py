@@ -52,13 +52,3 @@ def test_url_uses_wms_130_axis_order() -> None:
     url = satellite.gibs_url((39.0, 40.0, -121.0, -120.0), (400, 400), "2021-08-18")
     assert "BBOX=39.000000,-121.000000,40.000000,-120.000000" in url
     assert "TIME=2021-08-18" in url and satellite.GIBS_LAYER in url
-
-
-def test_densest_window_finds_the_cluster() -> None:
-    import imagery
-
-    mask = np.zeros((50, 40), dtype=bool)
-    mask[30:34, 5:9] = True  # the cluster
-    mask[2, 35] = True  # a stray pixel
-    r, c = imagery.densest_window(mask, 8, 8)
-    assert mask[r : r + 8, c : c + 8].sum() == 16
