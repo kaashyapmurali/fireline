@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "draft": false,
-  "source_commit": "0434e2d817a8f38ee8c76271fc78f5d1e8735c46",
-  "built_at": "2026-12-07T03:55:12+00:00",
+  "source_commit": "703c6b161b9452a95fb42fd1113df5fed07b01e1",
+  "built_at": "2026-12-23T11:14:24+00:00",
   "files": {
     "images/cover.jpg": {
-      "sha256": "89b4ac8ab9ea1fe7c31ff649b1b8666c1cec2fd5736f5dba05a202494c290d7d",
-      "bytes": 291361
+      "sha256": "b420fabb1e585834a79254f65c7a10124b7504612a79f025ed37709e33f10f7b",
+      "bytes": 461981
     },
     "images/explainer-day.png": {
       "sha256": "2fda3dc0a21d22a2f086401a448e839ff2d12e9cb15745ffb1c3566e9c9a55eb",
@@ -1565,8 +1565,8 @@
       "bytes": 3507693
     },
     "site.json": {
-      "sha256": "fa19f140ad02f5790533b0401155321adb132a572f6bb10d7fc8061881c12279",
-      "bytes": 347644
+      "sha256": "bad4b4b9b3972469269a3291fbbbb1d81fefa8ad5ca09262dc5048a14f11b50a",
+      "bytes": 347544
     }
   }
 }

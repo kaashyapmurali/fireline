@@ -18122,10 +18122,10 @@
     },
     "cover": "cover.jpg",
     "cover_day": {
-      "t": 41,
-      "date": "2021-08-18",
-      "next_date": "2021-08-19",
-      "rule": "chosen by eye for the card image (clear fire shapes, a visible plume, a good forecast); also the typical (median-F1) day of the story buttons; forecast mode, divider at 50%"
+      "t": 61,
+      "date": "2021-09-07",
+      "next_date": "2021-09-08",
+      "rule": "the model view's day; layers from the bundle, drawn in report/cover.html"
     },
     "model_view": {
       "t": 61,

@@ -40,7 +40,7 @@ training-year normalisation statistics
 
 ## Satellite images and the cover
 
-The timeline's swipe-compare and the card cover use true-colour VIIRS images from NASA GIBS
+The timeline's swipe-compare uses true-colour VIIRS images from NASA GIBS
 (`VIIRS_SNPP_CorrectedReflectance_TrueColor`), one per timeline day, for the day the forecast is about (`next_date`).
 `satellite.py` resamples each onto the timeline crop's 375 m grid, so a pixel lines up with the maps; the unit tests check
 the geometry without network access. **The first build fetches about 66 small images over the network** (raw responses
@@ -48,8 +48,9 @@ are cached in `/tmp/fireline-cache/satellite/`, so a rebuild does not fetch twic
 overpass of the fire detections, and smoke or cloud can hide the ground and the fire front. Display only: nothing in the
 model or metrics uses them. Credit and terms: `LICENSES/NASA-GIBS.md`; provenance is in `timeline.satellite`.
 
-The cover (`images/cover.jpg`) is the swipe view for one day, chosen by eye (`COVER_NEXT_DATE` in `imagery.py`, recorded
-in `timeline.cover_day`): terrain map left, satellite right, the fire layers over both, divider at 50%.
+The cover (`images/cover.jpg`) is a designed image: `report/cover.jpg`, a 2560 x 1440 screenshot of `report/cover.html`.
+It stacks real layers of one day (7 September 2021, `timeline.cover_day`): terrain, vegetation, wind, temperature, today's
+fire, and the forecast for 8 September on top.
 
 The model walk-through uses the timeline day nearest in calendar days to the filmstrip's median-F1 **typical** day,
 with ties going to the earlier date, subject to a fixed input-coverage gate: each of the five input days must have
@@ -58,8 +59,8 @@ crop. Today's ERC, maximum temperature, wind speed/direction and elevation must 
 fails if no day qualifies; it never falls back to a missing-input sample. Finite coverage does not guarantee
 cloud-free reflectance. Selection uses input availability, not the candidate's forecast quality. The chosen date
 and rule are recorded in `timeline.model_view`; the timeline, filmstrip and threshold explainer retain their
-original days. For Dixie this selects **27 August 2021 → 28 August**, with inputs from 23–27 August; the threshold
-explainer remains on **18 August → 19 August**. This only re-renders the already-selected fire, not the test-year
+original days. For Dixie this selects **7 September 2021 → 8 September**, with inputs from 3–7 September; the threshold
+explainer uses the same day. This only re-renders the already-selected fire, not the test-year
 evaluation.
 
 The wind-speed thumbnails include sparse arrows from the unnormalised daily-mean GRIDMET east/north components,
