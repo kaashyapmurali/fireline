@@ -50,7 +50,7 @@ model or metrics uses them. Credit and terms: `LICENSES/NASA-GIBS.md`; provenanc
 
 The cover (`images/cover.jpg`) is a designed image: `report/cover.jpg`, a 2560 x 1440 screenshot of `report/cover.html`.
 It stacks real layers of one day (7 September 2021, `timeline.cover_day`): terrain, vegetation, wind, temperature, today's
-fire, and the forecast for 8 September on top.
+fire, and the forecast for 8 September on top. The backdrop is that day's satellite image (`satellite-60.jpg`).
 
 The model walk-through uses the timeline day nearest in calendar days to the filmstrip's median-F1 **typical** day,
 with ties going to the earlier date, subject to a fixed input-coverage gate: each of the five input days must have

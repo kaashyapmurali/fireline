@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "draft": false,
-  "source_commit": "703c6b161b9452a95fb42fd1113df5fed07b01e1",
-  "built_at": "2026-12-23T11:14:24+00:00",
+  "source_commit": "caedfe06c234f32c10eaf50c28a8a66bd75fbb8b",
+  "built_at": "2026-12-23T18:16:16+00:00",
   "files": {
     "images/cover.jpg": {
-      "sha256": "b420fabb1e585834a79254f65c7a10124b7504612a79f025ed37709e33f10f7b",
-      "bytes": 461981
+      "sha256": "e263e8ee30e9c186bccd67556c01c6f8652d27fc4119d6fed95db4b3d91f2a5a",
+      "bytes": 531948
     },
     "images/explainer-day.png": {
       "sha256": "2fda3dc0a21d22a2f086401a448e839ff2d12e9cb15745ffb1c3566e9c9a55eb",
