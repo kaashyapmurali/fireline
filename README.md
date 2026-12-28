@@ -4,7 +4,7 @@ Fireline predicts which 375 m pixels of an active wildfire will be burning tomor
 satellite, weather and terrain data. It also tests whether self-supervised pretraining with a joint-embedding
 predictive architecture (JEPA) helps.
 
-<p align="center"><img src="assets/fire-timeline.gif" width="480" alt="The 2021 Dixie Fire day by day on shaded terrain: today's fire, and tomorrow's fire coloured as predicted, missed or a false alarm."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/fire-timeline-dark.gif"><img src="assets/fire-timeline.gif" width="480" alt="The 2021 Dixie Fire day by day on shaded terrain: today's fire, and tomorrow's fire coloured as predicted, missed or a false alarm."></picture></p>
 
 **Next-day fire · test year 2021 · 3,337 fire-days**
 
@@ -41,7 +41,7 @@ pixels, which does not depend on a threshold, and as F1 at a probability of 0.5.
 has one image per fire and day for 607 US fires from 2018 to 2021 (13,607 images), with 23 channels at 375 m: active
 fire, VIIRS reflectance and vegetation indices, GRIDMET weather, GFS forecasts, drought index, terrain and land cover.
 
-<p align="center"><img src="assets/data.png" width="100%" alt="Fires and images per year, fire pixel share per year, the chronological split, and the channel groups."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/data-dark.webp"><img src="assets/data.webp" width="100%" alt="The 607 fires by year, one dot per fire, with the chronological split into training, validation and test; and the groups of input channels, with examples from the Dixie Fire."></picture></p>
 
 The split is chronological: train on 2018–2019 (250 fires, 5,198 images), select on 2020, test on 2021. The GFS
 forecast wind direction is dropped (the released data stores only its axis), and observed wind is converted to east
@@ -73,7 +73,7 @@ test 2021). No AP values are compared across rows. Counts are from
 [Gerard et al., Table 5](https://proceedings.neurips.cc/paper_files/paper/2023/file/ebd545176bdaa9cd5d45954947bd74b7-Paper-Datasets_and_Benchmarks.pdf)
 and [Lahrichi et al., Table 2](https://arxiv.org/html/2502.12003v3#S5.T2); this project's count comes from the bundle.
 
-<p align="center"><img src="assets/model-size.png" width="100%" alt="Model size and design: the small Fireline prototype, benchmark ResNet U-Nets, transformers, UTAE and ConvLSTM. Sizes are sourced; scores are deliberately not compared."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/model-size-dark.webp"><img src="assets/model-size.webp" width="100%" alt="Model size and design: the small Fireline prototype, benchmark ResNet U-Nets, transformers, UTAE and ConvLSTM. Sizes are sourced; scores are deliberately not compared."></picture></p>
 
 Supervised training uses **one output loss**, binary cross-entropy + soft Dice with equal weights over valid
 (non-padding) pixels, computed in float32 and backpropagated through the whole model. The shared encoder receives
@@ -82,7 +82,7 @@ true negatives but penalises false alarms. BCE scores probability errors; adding
 The figure below reads the saved AdamW settings, warm-up/cosine schedule, gradient clipping, batch size and epoch
 count from the bundle. The checkpoint is chosen by **validation AP**, not training loss.
 
-<p align="center"><img src="assets/training-loss.png" width="100%" alt="The single output loss: BCE and batch-global soft Dice formulas, Dice's derivation from F1, valid-pixel masking, smoothing, end-to-end gradients, optimiser and validation-AP checkpoint selection."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/training-loss-dark.webp"><img src="assets/training-loss.webp" width="100%" alt="The single output loss: BCE and batch-global soft Dice formulas, Dice's derivation from F1, valid-pixel masking, smoothing, end-to-end gradients, optimiser and validation-AP checkpoint selection."></picture></p>
 
 Each sample has **29 daily channels over five days** (18 from the benchmark, 7 from FIRMS and 4 missing-data flags),
 plus **21 static channels** (including 17 one-hot land-cover classes). The shared encoder reads 29 + 21 = 50 channels
@@ -91,7 +91,7 @@ physical-value ranges, encoder features at all four scales, fused and decoder ma
 counts from the model. Its example is the Dixie Fire on **7 September 2021 → 8 September**, with inputs from 3–7 September,
 chosen by the same fixed input-coverage rule as the website report.
 
-<p align="center"><img src="assets/architecture.jpg" width="100%" alt="All daily and static inputs for one Dixie Fire sample, tensor shapes, the shared per-day encoder and residual blocks, four feature scales, temporal fusion, U-Net skip connections, decoder maps and the fire-mask prediction head."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.webp"><img src="assets/architecture.webp" width="100%" alt="All daily and static inputs for one Dixie Fire sample, tensor shapes, the shared per-day encoder and residual blocks, four feature scales, temporal fusion, U-Net skip connections, decoder maps and the fire-mask prediction head."></picture></p>
 
 The per-day encoder lets a pretrained encoder be swapped in without changing anything else (the JEPA experiment).
 The direct path for today's fire mask gives the model the strong prior that most fire stays where it is.
@@ -101,9 +101,9 @@ The direct path for today's fire mask gives the model the strong prior that most
 AP summarises the precision–recall trade-off over every threshold. The example below is one test day at a threshold
 of 0.5; the shaded area under the curve is that day's AP.
 
-<p align="center"><img src="assets/explainer.jpg" width="100%" alt="One Dixie Fire day: hits, false alarms and misses at a threshold of 0.5, with precision, recall and F1, and the day's precision-recall curve with AP 0.64."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/explainer-dark.webp"><img src="assets/explainer.webp" width="100%" alt="One Dixie Fire day: hits, false alarms and misses at a threshold of 0.5, with precision, recall and F1, and the day's precision-recall curve with AP 0.64."></picture></p>
 
-<p align="center"><img src="assets/comparison.png" width="100%" alt="AP, F1, precision and recall on the test year for persistence, the neighbourhood score and the model."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/comparison-dark.webp"><img src="assets/comparison.webp" width="100%" alt="AP, F1, precision and recall on the test year for persistence, the neighbourhood score and the model."></picture></p>
 
 The model ranks pixels much better than either baseline. As a yes/no map at 0.5 it is ahead on precision and recall
 at once and flags 0.98 times the area that burns. Every method scores higher on 2021 than on 2020 (persistence 0.287
@@ -111,7 +111,7 @@ against 0.196): 2021 has less fire far from the previous day's.
 
 ## Analysis: Where Tomorrow's Fire Comes From
 
-<p align="center"><img src="assets/rings.png" width="100%" alt="Share of tomorrow's fire, AP and lift over chance per method, by distance from today's fire; baselines sit at 1× beyond 1.9 km."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/rings-dark.webp"><img src="assets/rings.webp" width="100%" alt="Share of tomorrow's fire, AP and lift over chance per method, by distance from today's fire; baselines sit at 1× beyond 1.9 km."></picture></p>
 
 Each ring further from today's fire roughly halves the model's AP, which shows absolute usefulness. **Lift** (AP
 divided by the ring's fire share; 1× is chance) shows skill relative to chance: on the test year the model is
@@ -120,19 +120,19 @@ more than 1.9 km away at all, so their lift there is exactly 1×; the model can,
 rings rests on tiny fire shares and few pixels, so it is noisy. In images with no fire in the benchmark's mask today,
 FIRMS often shows fire the mask missed (AP 0.23 there): a better observation rather than a better forecast.
 
-<p align="center"><img src="assets/days.png" width="100%" alt="F1 per test fire-day against the share of tomorrow's fire more than 1.9 km from today's, with pooled F1 per band."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/days-dark.webp"><img src="assets/days.webp" width="100%" alt="F1 per test fire-day against the share of tomorrow's fire more than 1.9 km from today's, with pooled F1 per band."></picture></p>
 
 On days where the fire stays close, pooled F1 is 0.66; on the 279 days where most of the next day's fire is far away,
 it is 0.31, much of it fire that FIRMS saw and the benchmark's mask did not.
 
-<p align="center"><img src="assets/concentration.png" width="100%" alt="Cumulative share of far fire against the number of fire-days, largest first: half of it in 36 days in 2020 and 105 days in 2021."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/concentration-dark.webp"><img src="assets/concentration.webp" width="100%" alt="Cumulative share of far fire against the number of fire-days, largest first: half of it in 36 days in 2020 and 105 days in 2021."></picture></p>
 
-<p align="center"><img src="assets/far-fire.png" width="100%" alt="Far fire split into burned nearby in the last days, no clear view today, downwind of today's fire, and none of these, for 2020 and 2021."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/far-fire-dark.webp"><img src="assets/far-fire.webp" width="100%" alt="Far fire split into burned nearby in the last days, no clear view today, downwind of today's fire, and none of these, for 2020 and 2021."></picture></p>
 
 Most far fire has no visible cause in the inputs. Downwind of today's fire covers 35–41%, only slightly more than a
 random 120° cone would; the weather inputs are daily means at about 4.6 km. Detection gaps add to the problem:
 
-<p align="center"><img src="assets/gap.jpg" width="100%" alt="Dixie Fire, 3 to 6 August 2021: no detections on 4 August between two large days; the model's predictions scored against each next day."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/gap-dark.webp"><img src="assets/gap.webp" width="100%" alt="Dixie Fire, 3 to 6 August 2021: no detections on 4 August between two large days; the model's predictions scored against each next day."></picture></p>
 
 ## Does JEPA Pretraining Help?
 
@@ -142,7 +142,7 @@ ignore what is unpredictable (clouds, sensor noise) instead of reconstructing pi
 benchmark's channels only, so they are compared with the earlier version of the U-Net (test AP 0.567), not the final
 model with FIRMS detections.
 
-<p align="center"><img src="assets/jepa-setup.png" width="100%" alt="Pretraining: the per-day encoder and a predictor forecast tomorrow's latent grid from a moving-average target encoder; then the encoder is frozen and the spread model's fusion and decoder are trained on fire labels."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/jepa-setup-dark.webp"><img src="assets/jepa-setup.webp" width="100%" alt="Pretraining: the per-day encoder and a predictor forecast tomorrow's latent grid from a moving-average target encoder; then the encoder is frozen and the spread model's fusion and decoder are trained on fire labels."></picture></p>
 
 Three variants were pretrained on 2018–2019: **JEPA-next** predicts tomorrow's latent map; **JEPA-change** predicts
 the change from today's latent, with the loss divided by that of predicting no change. Both weight cells near fire
@@ -152,14 +152,14 @@ before any result: no collapse, a
 predictor at least 10% better than copying today's latent near the fire, and a frozen-encoder AP within 0.03 of the
 supervised model on validation (0.43 or more).
 
-<p align="center"><img src="assets/jepa.png" width="100%" alt="Predictor error relative to copying today's latent per variant, and next-day AP with the encoder frozen on the test year."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/jepa-dark.webp"><img src="assets/jepa.webp" width="100%" alt="Predictor error relative to copying today's latent per variant, and next-day AP with the encoder frozen on the test year."></picture></p>
 
-<p align="center"><img src="assets/jepa-curves.png" width="100%" alt="Validation AP during probe training for the supervised model, JEPA-change, the random encoder and JEPA-next."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/jepa-curves-dark.webp"><img src="assets/jepa-curves.webp" width="100%" alt="Validation AP during probe training for the supervised model, JEPA-change, the random encoder and JEPA-next."></picture></p>
 
 JEPA-change passed the predictor gate but reached AP 0.403 on validation (0.514 on test), 0.015 (0.017) above a frozen
 random encoder: within single-run noise. Verdict, by the pre-registered rule: not viable at this data scale.
 
-<p align="center"><img src="assets/ladder.png" width="100%" alt="Test AP adding one part at a time: persistence 0.287, neighbourhood 0.407, random frozen encoder 0.497, supervised U-Net 0.567, with JEPA-change at 0.514."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/ladder-dark.webp"><img src="assets/ladder.webp" width="100%" alt="Test AP adding one part at a time: persistence 0.287, neighbourhood 0.407, random frozen encoder 0.497, supervised U-Net 0.567, with JEPA-change at 0.514."></picture></p>
 
 Why it failed:
 
@@ -189,13 +189,13 @@ without fire labels.
 
 ## A Leak in the Benchmark
 
-<p align="center"><img src="assets/leak.png" width="100%" alt="The 16-day composite window around the prediction day, and the mean NDVI change at composite updates for pixels that burn within the window, later, or never."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/leak-dark.webp"><img src="assets/leak.webp" width="100%" alt="The 16-day composite window around the prediction day, and the mean NDVI change at composite updates for pixels that burn within the window, later, or never."></picture></p>
 
 NDVI and EVI2 are 16-day composites, updated every 8 days. The value on day t comes from the latest composite whose
 window started within the previous 15 days, so the window reaches 8–15 days past t. Pixels that burn inside it
 already lose NDVI at the update: AUC 0.62 against unburned neighbours (0.61–0.63 every year; EVI2 0.57).
 
-<p align="center"><img src="assets/leak-fires.png" width="100%" alt="Per fire: NDVI drop of pixels about to burn minus that of unburned neighbours; 287 fires lower, 165 no difference, 41 higher."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/leak-fires-dark.webp"><img src="assets/leak-fires.webp" width="100%" alt="Per fire: NDVI drop of pixels about to burn minus that of unburned neighbours; 287 fires lower, 165 no difference, 41 higher."></picture></p>
 
 Results here use the channels as published, for comparability with other work on the benchmark. A deployed model
 would need composites that end before the prediction day.
@@ -208,7 +208,7 @@ did not, in either year, and made training converge faster without changing wher
 far fire (weighting and oversampling it) did not help either, and a single-run model with hourly HRRR weather, fuel
 moisture and fire history improved far fire on validation but did worse near the fire and overfit.
 
-<p align="center"><img src="assets/wind.png" width="100%" alt="AP with and without the wind features, by distance ring, on validation and test."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/wind-dark.webp"><img src="assets/wind.webp" width="100%" alt="AP with and without the wind features, by distance ring, on validation and test."></picture></p>
 
 ## Limitations and Next Steps
 
@@ -239,9 +239,9 @@ moisture and fire history improved far fire on validation but did worse near the
   network retraining. Check transfer on a fresh held-out season; seasonal updates need a separate labelled calibration
   period, never the test labels. These remain next-day active-fire-detection probabilities, not burned-area estimates.
 
-<p align="center"><img src="assets/calibration.png" width="100%" alt="Saved validation and test Brier scores for a hindsight constant-fire-share reference, persistence, the neighbourhood baseline and Fireline. Calibration is unverified; proposed validation-only calibration must be checked under seasonal shift."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/calibration-dark.webp"><img src="assets/calibration.webp" width="100%" alt="Saved validation and test Brier scores for a hindsight constant-fire-share reference, persistence, the neighbourhood baseline and Fireline. Calibration is unverified; proposed validation-only calibration must be checked under seasonal shift."></picture></p>
 
-<p align="center"><img src="assets/next-steps.png" width="100%" alt="Next steps: probability calibration, targeted training, a larger pretrained encoder and temporal attention with modest benchmark evidence and measured validation seed noise, richer fire and weather inputs, and a new held-out season."></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/next-steps-dark.webp"><img src="assets/next-steps.webp" width="100%" alt="Next steps: probability calibration, targeted training, a larger pretrained encoder and temporal attention with modest benchmark evidence and measured validation seed noise, richer fire and weather inputs, and a new held-out season."></picture></p>
 
 ## Repository Layout
 

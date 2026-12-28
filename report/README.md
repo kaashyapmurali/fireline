@@ -16,7 +16,7 @@ report/
     gallery.py       all-input gallery metadata, physical-unit conversion and range summaries
     architecture.py  model-derived shapes/counts and removable hooks on the real fusion/decoder blocks
     build.py         runs all of the above, writes site.json and manifest.json
-  figures/   render.mjs: captures the README figures in assets/ from the website report
+  figures/   render.mjs and gif.py: capture the README figures in assets/ (light and dark) from the website report
   sources/   external checks (timeline-fire.json: the timeline fire matched to its official perimeter)
   bundle/    generated output, committed
     site.json        all numbers the website report reads (schema_version, draft flag)
