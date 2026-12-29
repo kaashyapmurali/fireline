@@ -1,0 +1,2 @@
+# The cover source embeds its images, so it would count as most of the code in the language statistics.
+report/cover.html -linguist-detectable
